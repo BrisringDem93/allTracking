@@ -2,7 +2,19 @@
 
 Un plugin WordPress che consente di installare rapidamente Facebook Pixel, Google Analytics 4 e Google Tag Manager senza toccare il codice.
 
-Versione: 0.14.1
+Versione: 0.15.0
+
+== Meta Test Events e log server ==
+Impostazioni → Tracking Integration → Server-Side (n8n & Meta). Incolla il codice del dataset da
+Meta Events Manager → Test Events e seleziona Meta Test Events solo durante la verifica.
+Il plugin invia eventi reali, con consenso marketing, all'endpoint configurato; non crea un secondo
+invio diretto. In test aggiunge `test_event_code` accanto a `data`, mai dentro il singolo evento;
+se il codice manca o è invalido il relay non viene chiamato. In modalità normale il campo è assente.
+Il workflow n8n deve inoltrare il campo allo stesso livello nel POST Graph e restituire il JSON
+Meta (`events_received` oppure `error`) se si vuole vedere la ricevuta. Un semplice HTTP 2xx
+non la sostituisce. Verifica anche l'evento nel dataset corretto e poi disattiva il test.
+Il log nello stesso tab mostra le ultime 20 voci UTC senza WP_DEBUG; `meta_receipt` non prova
+attribuzione. Lo storico diagnostico non è un registro di audit garantito.
 
 ## GA4 "server-side first" (conversioni confermate)
 

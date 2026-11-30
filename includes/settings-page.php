@@ -38,6 +38,8 @@ function ati_register_settings() {
     register_setting( 'ati_server_settings', 'ati_server_auth_key', array( 'sanitize_callback' => 'sanitize_text_field' ) );
     register_setting( 'ati_server_settings', 'ati_server_auth_value', array( 'sanitize_callback' => 'sanitize_text_field' ) );
     register_setting( 'ati_server_settings', 'ati_meta_dataset_id', array( 'sanitize_callback' => 'sanitize_text_field' ) );
+    register_setting( 'ati_server_settings', 'ati_meta_test_mode', array( 'sanitize_callback' => 'sanitize_text_field' ) );
+    register_setting( 'ati_server_settings', 'ati_meta_test_event_code', array( 'sanitize_callback' => 'fst_meta_test_code' ) );
     // Token CAPI: sanitizer che preserva il valore quando il campo è vuoto/mascherato
     // (stessa logica dell'API Secret GA4). Il valore non viene mai renderizzato.
     register_setting( 'ati_server_settings', 'ati_meta_capi_token', array( 'sanitize_callback' => 'ati_sanitize_meta_capi_token' ) );
@@ -360,6 +362,15 @@ function ati_render_server_tab() {
         </p>
         <table class="form-table" role="presentation">
             <tr>
+                <th scope="row"><label for="ati_meta_test_mode">Meta Test Events</label></th>
+                <td><input type="checkbox" name="ati_meta_test_mode" id="ati_meta_test_mode" value="1" <?php checked( get_option( 'ati_meta_test_mode' ), '1' ); ?> /> Contrassegna tutti gli invii al relay come test. Sono richieste reali, non una simulazione.</td>
+            </tr>
+            <tr>
+                <th scope="row"><label for="ati_meta_test_event_code">Codice da Events Manager → Test Events</label></th>
+                <td><input type="text" name="ati_meta_test_event_code" id="ati_meta_test_event_code" maxlength="64" pattern="[a-zA-Z0-9_\-]{1,64}" value="<?php echo esc_attr( get_option( 'ati_meta_test_event_code', '' ) ); ?>" />
+                    <p class="description">In modalità test, codice assente o non valido = nessun invio al relay. Disattiva la modalità per tornare agli invii normali.</p></td>
+            </tr>
+            <tr>
                 <th scope="row"><label for="ati_meta_dataset_id">Meta Pixel / Dataset ID</label></th>
                 <td>
                     <input name="ati_meta_dataset_id" type="text" id="ati_meta_dataset_id" value="<?php echo esc_attr( get_option( 'ati_meta_dataset_id', '' ) ); ?>" class="regular-text code" placeholder="es: 123456789012345" />
@@ -382,6 +393,14 @@ function ati_render_server_tab() {
         </table>
         <?php submit_button(); ?>
     </form>
+
+    <h2>Log Meta / n8n</h2>
+    <p>Ultime 20 voci, più recenti in alto. <code>relay_ack_only</code>: ha risposto solo il relay.
+       <code>meta_receipt</code>: il relay riporta eventi ricevuti da Meta; non prova attribuzione o deduplica.</p>
+    <?php $log = get_option( 'ati_meta_relay_log', [] ); ?>
+    <?php if ( $log ) : ?>
+        <ol><?php foreach ( $log as $line ) : ?><li><code><?php echo esc_html( $line ); ?></code></li><?php endforeach; ?></ol>
+    <?php else : ?><p>Nessun invio registrato.</p><?php endif; ?>
 
     <h2><?php esc_html_e( 'Endpoint disponibili', 'ati' ); ?></h2>
     <p><strong>AJAX PageView:</strong> <code><?php echo esc_html( admin_url( 'admin-ajax.php' ) ); ?>?action=fst_pageview</code></p>

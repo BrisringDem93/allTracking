@@ -142,22 +142,9 @@ function fst_ajax_pageview_handler() {
         ]
     ];
     
-    // DEBUG: Log dell'evento completo prima dell'invio
-    if ( WP_DEBUG ) {
-        error_log( '[FST] Evento PageView pronto (id: ' . $event_id . ')' );
-    }
-    
     // NUOVO: Aggiunge fbclid ai custom_data se presente
     if ( ! empty( $fbclid ) ) {
         $event['custom_data']['fbclid'] = $fbclid;
-        if ( WP_DEBUG ) {
-            error_log( '[FST] 📘 PageView con FBCLID: ' . $fbclid );
-        }
-    }
-
-    // STEP 4: Log di debug (se WP_DEBUG è attivo)
-    if ( WP_DEBUG ) {
-        error_log( '[FST] 🎯 PageView da JavaScript: ID ' . $event_id );
     }
 
     // STEP 5: Invia l'evento al webhook n8n (se configurato nelle impostazioni)
@@ -261,9 +248,6 @@ function fst_rest_event_handler( WP_REST_Request $req ) {
     // NUOVO: Aggiunge fbclid ai custom_data se presente
     if ( ! empty( $fbclid ) ) {
         $event['custom_data']['fbclid'] = $fbclid;
-        if ( WP_DEBUG ) {
-            error_log( '[FST] 📘 ' . $type . ' con FBCLID: ' . $fbclid );
-        }
     }
 
     // STEP 4: Gestione speciale per FormSubmit - hasha dati sensibili
@@ -278,12 +262,6 @@ function fst_rest_event_handler( WP_REST_Request $req ) {
             $clean = preg_replace( '/\D+/', '', $phone ); // Rimuove tutto tranne i numeri
             $event['user_data']['ph'] = hash( 'sha256', $clean );
         }
-    }
-
-    // STEP 5: Log di debug per monitoraggio
-    if ( WP_DEBUG ) {
-        error_log( '[FST] ' . $type . ' da JavaScript: ID ' . $event_id );
-        // PII-safe: non logghiamo l'evento completo (può contenere user_data).
     }
 
     // STEP 6: Invia a n8n (webhook personalizzato)
@@ -582,6 +560,11 @@ function fst_get_uid() {
 // SEZIONE 4: FUNZIONI DI INVIO DATI
 // ========================================
 
+// Codice opaco di Events Manager: ASCII, senza spazi o caratteri di controllo.
+function fst_meta_test_code( $value ) {
+    return is_string( $value ) && preg_match( '/^[A-Za-z0-9_-]{1,64}$/D', $value ) ? $value : '';
+}
+
 /**
  * Invia eventi al webhook n8n con debug dettagliato
  * 
@@ -610,8 +593,21 @@ function fst_get_uid() {
 function fst_send_to_n8n( array $payload ) {
     // STEP 1: Verifica che l'endpoint n8n sia configurato
     $endpoint = trim( get_option( 'ati_server_endpoint', '' ) );
-    if ( ! $endpoint ) {
-        return; // Se non configurato, esce silenziosamente
+    if ( ! $endpoint || ! ati_has_marketing_consent() ) {
+        return;
+    }
+
+    $test = '1' === get_option( 'ati_meta_test_mode' );
+    $event = $payload['data'][0]['event_name'] ?? '';
+    // Mai registrare nomi evento arbitrari inviati dal browser.
+    $event = in_array( $event, [ 'PageView', 'Lead', 'FormSubmit', 'FormStart', 'ButtonClick' ], true ) ? $event : 'custom';
+    if ( $test ) {
+        $test_code = fst_meta_test_code( get_option( 'ati_meta_test_event_code', '' ) );
+        if ( '' === $test_code ) {
+            fst_log_meta_relay( $event, $test, 'invalid_test_code' );
+            return; // Non ripiegare su un invio di produzione.
+        }
+        $payload['test_event_code'] = $test_code;
     }
 
     // STEP 1b: Credenziali Meta CAPI opzionali. Se configurate viaggiano nel
@@ -642,38 +638,41 @@ function fst_send_to_n8n( array $payload ) {
     // STEP 3: Codifica il payload in JSON
     $body = wp_json_encode( $payload );
     
-    // STEP 4: Log dettagliato per debugging (solo se WP_DEBUG è attivo)
-    if ( WP_DEBUG ) {
-        error_log( '[FST] Invio a n8n - ' . $payload['data'][0]['event_name'] . ' ID: ' . $payload['data'][0]['event_id'] );
-        // PII-safe: endpoint e payload completi (che contengono user_data) non vengono loggati.
-    }
-    
     // STEP 5: Invia richiesta POST al webhook n8n
     $response = wp_remote_post( $endpoint, [
         'headers' => $headers,
         'body'    => $body,
-        'timeout' => 5, // Timeout 5 secondi per evitare blocchi
+        'timeout' => 5,
+        'limit_response_size' => 16384,
     ] );
     
-    // STEP 6: Gestione errori di connessione
     if ( is_wp_error( $response ) ) {
-        error_log( '[FST] ✖ WP_Error n8n: ' . $response->get_error_message() );
+        fst_log_meta_relay( $event, $test, 'transport_error' );
         return;
     }
-    
-    // STEP 7: Analizza la risposta del server
-    $code = wp_remote_retrieve_response_code( $response );
-    $res_body = wp_remote_retrieve_body( $response );
-    
-    // Log della risposta per monitoring
-    if ( WP_DEBUG ) {
-        error_log( '[FST] Risposta n8n: HTTP ' . $code );
+    $http = (int) wp_remote_retrieve_response_code( $response );
+    $body = json_decode( wp_remote_retrieve_body( $response ), true );
+    $count = $body['events_received'] ?? null;
+    if ( isset( $body['error'] ) ) {
+        $status = 'meta_error';
+    } elseif ( $http < 200 || $http >= 300 ) {
+        $status = 'http_error';
+    } elseif ( ! is_int( $count ) || $count < 0 ) {
+        $status = 'relay_ack_only';
+    } else {
+        $status = $count > 0 ? 'meta_receipt' : 'meta_zero';
     }
-    
-    // Logga errori HTTP (se diverso da 200 OK)
-    if ( $code !== 200 ) {
-        error_log( '[FST] ERRORE n8n: HTTP ' . $code );
-    }
+    fst_log_meta_relay( $event, $test, $status, $http, is_int( $count ) && $count >= 0 ? $count : null );
+}
+
+function fst_log_meta_relay( $event, $test, $status, $http = 0, $count = null ) {
+    $line = gmdate( 'Y-m-d H:i:s' ) . ' UTC | ' . ( $test ? 'test' : 'live' ) . " | $event | $status";
+    if ( $http ) { $line .= " | HTTP $http"; }
+    if ( null !== $count ) { $line .= " | events_received=$count"; }
+    // ponytail: storico diagnostico best effort; non è un audit atomico tra richieste concorrenti.
+    $log = (array) get_option( 'ati_meta_relay_log', [] );
+    array_unshift( $log, $line );
+    update_option( 'ati_meta_relay_log', array_slice( $log, 0, 20 ), false );
 }
 
 /**

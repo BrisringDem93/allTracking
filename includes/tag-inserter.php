@@ -25,7 +25,6 @@ function ati_has_marketing_consent() {
     // DEBUG: Log controllo consenso
     if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) {
         error_log( '[ATI DEBUG] === CONTROLLO CONSENSO MARKETING ===' );
-        error_log( '[ATI DEBUG] Cookie disponibili: ' . json_encode( $_COOKIE ) );
     }
 
     $cookie_name = trim( (string) get_option( 'ati_consent_cookie_name', '' ) );
@@ -34,7 +33,6 @@ function ati_has_marketing_consent() {
     if ( '' !== $cookie_name && isset( $_COOKIE[ $cookie_name ] ) ) {
         $consent_value = $_COOKIE[ $cookie_name ];
         if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) {
-            error_log( '[ATI DEBUG] Cookie ' . $cookie_name . ' trovato: ' . $consent_value );
             error_log( '[ATI DEBUG] Consenso valido: ' . ( $consent_value === 'allow' ? 'SI' : 'NO' ) );
         }
         if ( $consent_value === 'allow' ) {
@@ -550,15 +548,6 @@ window.fstAjaxUrl = '<?php echo esc_js( admin_url('admin-ajax.php') ); ?>';
   // CONTROLLO CONSENSO COOKIE GDPR
   // ========================================
   
-<?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
-  if (window.consentCookieName) {
-    console.log('[FST DEBUG] Controllo cookie custom:', window.consentCookieName);
-    const customConsentCookie = document.cookie.split('; ').find(row => row.startsWith(window.consentCookieName + '='));
-    console.log('[FST DEBUG] Cookie custom:', customConsentCookie || 'non trovato');
-  } else {
-    console.log('[FST DEBUG] Cookie custom non configurato: verrà usato il rilevamento automatico CMP');
-  }
-<?php endif; ?>
 
   window.marketingConsent = (function() {
     // 1. Cookie custom configurato nelle impostazioni (opzionale)
@@ -618,9 +607,6 @@ window.fstAjaxUrl = '<?php echo esc_js( admin_url('admin-ajax.php') ); ?>';
     const cookieName = 'fst_uid';
     const match = document.cookie.match(new RegExp('(?:^|; )' + cookieName + '=([^;]+)'));
     if (match) {
-<?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
-      console.log('[FST UID] ✅ Cookie fst_uid gia presente:', decodeURIComponent(match[1]));
-<?php endif; ?>
       return decodeURIComponent(match[1]);
     }
 
@@ -631,9 +617,6 @@ window.fstAjaxUrl = '<?php echo esc_js( admin_url('admin-ajax.php') ); ?>';
         const v = c == 'x' ? r : (r & 0x3 | 0x8);
         return v.toString(16);
       });
-<?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
-      console.log('[FST UID] 🆕 UUID temporaneo creato:', window._fstTempUid);
-<?php endif; ?>
     }
 
     // Persiste il cookie solo dopo il consenso marketing
@@ -647,7 +630,7 @@ window.fstAjaxUrl = '<?php echo esc_js( admin_url('admin-ajax.php') ); ?>';
 <?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
       const persisted = document.cookie.match(/(?:^|; )fst_uid=([^;]+)/);
       if (persisted) {
-        console.log('[FST UID] ✅ Cookie fst_uid scritto correttamente:', decodeURIComponent(persisted[1]));
+        console.log('[FST UID] ✅ Cookie fst_uid scritto correttamente');
       } else {
         console.warn('[FST UID] ❌ Cookie fst_uid NON trovato dopo la scrittura');
       }
@@ -666,12 +649,7 @@ window.fstAjaxUrl = '<?php echo esc_js( admin_url('admin-ajax.php') ); ?>';
 <?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
     console.log('[FST UID] 🔄 fstPersistUid() invocata');
 <?php endif; ?>
-    const uid = getExternalId();
-<?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
-    const hasCookie = /(?:^|; )fst_uid=/.test(document.cookie);
-    console.log('[FST UID] 📌 Stato dopo fstPersistUid(): uid=' + uid + ', cookiePresente=' + (hasCookie ? 'SI' : 'NO'));
-<?php endif; ?>
-    return uid;
+    return getExternalId();
   };
   
   // ========================================
@@ -729,9 +707,6 @@ window.fstAjaxUrl = '<?php echo esc_js( admin_url('admin-ajax.php') ); ?>';
     const fbclid = getFbclid();
     if (fbclid) {
       payload.fbclid = fbclid;
-<?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
-      console.log('[FST] 📘 FBCLID trovato:', fbclid);
-<?php endif; ?>
     }
     
     // SEMPRE invia al server (per server-side tracking)
@@ -758,9 +733,6 @@ window.fstAjaxUrl = '<?php echo esc_js( admin_url('admin-ajax.php') ); ?>';
         if (payload.email) fbUserData.em = payload.email;
         if (payload.phone) fbUserData.ph = payload.phone;
         fbq('set', 'userData', fbUserData);
-<?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
-        console.log('[FST] 📘 Advanced Matching userData impostato:', fbUserData);
-<?php endif; ?>
       }
 
       // Mappa i tipi di eventi per Facebook Pixel standard
@@ -777,27 +749,10 @@ window.fstAjaxUrl = '<?php echo esc_js( admin_url('admin-ajax.php') ); ?>';
       // Lead, PageView, ViewContent ecc. sono standard; tutti gli altri usano trackCustom.
       const fbMethod = FB_STANDARD_EVENTS.indexOf(fbEventName) !== -1 ? 'track' : 'trackCustom';
 
-      // ========================================
-      // DEBUG DETTAGLIATO FACEBOOK PIXEL
-      // ========================================
-<?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
-      console.group('[FST DEBUG] 📘 Facebook Pixel Event Details');
-      console.log('🎯 Event Name:', fbEventName, '| Metodo:', fbMethod);
-      console.log('🆔 Event ID:', payload.eventID);
-      console.log('👤 External ID:', externalId);
-      console.log('📊 Parameters:', fbParams);
-      console.log('📄 Payload originale:', payload);
-      console.log('🌐 URL:', window.location.href);
-      console.log('⏰ Timestamp:', new Date().toISOString());
-      console.groupEnd();
-<?php endif; ?>
       
       // Invia a Facebook Pixel con eventID per deduplica server/client
       fbq(fbMethod, fbEventName, fbParams, {eventID: payload.eventID});
       
-<?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
-      console.log('[FST] 📘 Facebook Pixel event:', fbEventName, 'ID:', payload.eventID, 'External ID:', externalId);
-<?php endif; ?>
     } else if (!isTagManagerEnabled && !window.fbq) {
       // Se fbq non è definito, significa che il Pixel non è stato caricato
 <?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
@@ -832,19 +787,9 @@ window.fstAjaxUrl = '<?php echo esc_js( admin_url('admin-ajax.php') ); ?>';
   const fbclid = getFbclid();
   if (fbclid) {
     pageViewData.fbclid = fbclid;
-<?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
-    console.log('[FST] 🖥️ PageView con FBCLID:', fbclid);
-<?php endif; ?>
   }
   
   // Invia PageView al server via AJAX (sempre, anche senza consenso)
-<?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
-  console.log('[FST] 🖥️ Invio PageView al server:', ajaxUrl);
-  console.log('[FST] 🖥️ Event ID:', pageViewID);
-  console.log('[FST] 🖥️ Page URL:', window.location.href);
-  console.log('[FST] 🖥️ Page Title:', document.title);
-  console.log('[FST] 🖥️ Data payload:', pageViewData);
-<?php endif; ?>
   
   fetch(ajaxUrl, {
     method: 'POST',
@@ -855,13 +800,7 @@ window.fstAjaxUrl = '<?php echo esc_js( admin_url('admin-ajax.php') ); ?>';
 <?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
     console.log('[FST] 🖥️ Server response status:', response.status);
 <?php endif; ?>
-    return response.text();
   })
-    .then(msg => {
-<?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
-      console.log('[FST] 🖥️ Server PageView response:', msg);
-<?php endif; ?>
-    })
     .catch(err => {
 <?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
       console.error('[FST] ⚠️ Errore server PageView:', err);
@@ -885,12 +824,6 @@ window.fstAjaxUrl = '<?php echo esc_js( admin_url('admin-ajax.php') ); ?>';
         console.log('[FST] 📘 Facebook Pixel caricato, invio PageView');
 <?php endif; ?>
         fbq('track', 'PageView', {}, {eventID: pageViewID});
-        // log dettagli se WP_DEBUG è true
-        <?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
-        console.log('🎯 Page View Event ID:', pageViewID);
-        console.log('🌐 URL:', window.location.href);
-        console.log('📄 Page Title:', document.title);
-        <?php endif; ?>
         
         clearInterval(interval);
       } else if (++attempts === maxAttempts) {
@@ -924,7 +857,7 @@ window.fstAjaxUrl = '<?php echo esc_js( admin_url('admin-ajax.php') ); ?>';
     // Esclude bottoni di submit dei form (già tracciati come Lead)
     if (btn.type === 'submit' || btn.getAttribute('type') === 'submit') {
 <?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
-      console.log('[FST] ButtonClick saltato - bottone submit (sarà tracciato come Lead):', btn);
+      console.log('[FST] ButtonClick saltato - bottone submit (sarà tracciato come Lead):');
 <?php endif; ?>
       return;
     }
@@ -937,13 +870,13 @@ window.fstAjaxUrl = '<?php echo esc_js( admin_url('admin-ajax.php') ); ?>';
         btn.querySelector('.button-atom__text')?.textContent.includes('Richiedi')
     )) {
 <?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
-      console.log('[FST] ButtonClick saltato - bottone submit form (sarà tracciato come Lead):', btn);
+      console.log('[FST] ButtonClick saltato - bottone submit form (sarà tracciato come Lead):');
 <?php endif; ?>
       return;
     }
     
 <?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
-    console.log('[FST] ButtonClick', btn);
+    console.log('[FST] ButtonClick');
 <?php endif; ?>
     sendEvent({
       type: 'ButtonClick',
@@ -960,7 +893,7 @@ window.fstAjaxUrl = '<?php echo esc_js( admin_url('admin-ajax.php') ); ?>';
     form.fstStarted = true;
     window.fstFormStarted = true; // Segnale per deepPlus
 <?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
-    console.log('[FST] FormStart', form);
+    console.log('[FST] FormStart');
 <?php endif; ?>
     sendEvent({
       type: 'FormStart',
@@ -1067,12 +1000,12 @@ window.fstAjaxUrl = '<?php echo esc_js( admin_url('admin-ajax.php') ); ?>';
       if (_fstPendingLead) _fstPendingLead.set(form, payload);
       _fstLastPendingForm = form;
 <?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
-      console.log('[FST] Submit AJAX form: Lead Meta/n8n in attesa di conferma di successo', form);
+      console.log('[FST] Submit AJAX form: Lead Meta/n8n in attesa di conferma di successo');
 <?php endif; ?>
       return;
     }
 <?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
-    console.log('[FST] FormSubmit (Meta/n8n) - form senza evento di successo, invio al submit', form);
+    console.log('[FST] FormSubmit (Meta/n8n) - form senza evento di successo, invio al submit');
 <?php endif; ?>
     sendEvent(payload);
   });
@@ -1327,7 +1260,6 @@ window.fstAjaxUrl = '<?php echo esc_js( admin_url('admin-ajax.php') ); ?>';
     console.log('CMP rilevati:', cmps.length ? cmps : 'nessuno');
     console.log('Cookie visibili:', document.cookie ? document.cookie.split('; ').map(function(row){ return row.split('=')[0]; }) : []);
     if (cmps.some(function(cmp){ return cmp.name === 'iubenda'; })) {
-      console.log('iubenda preferences:', iubendaPreferences);
       console.log('iubenda marketing calcolato:', iubendaMarketingConsent(iubendaPreferences));
     }
     console.log('Consenso marketing finale:', hasMarketingConsent());
@@ -1339,16 +1271,12 @@ window.fstAjaxUrl = '<?php echo esc_js( admin_url('admin-ajax.php') ); ?>';
 
   function logConsentSnapshot(context){
 <?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
-    const consentValue = getCookieValue(consentCookie);
     const uidValue = getCookieValue('fst_uid');
     console.log('[FST CONSENT] 📋 Snapshot [' + context + ']', {
       marketingConsent: !!window.marketingConsent,
       consentCookieName: consentCookie,
-      consentCookieValue: consentValue,
       fstUidPresent: !!uidValue,
-      fstUidValue: uidValue,
       fbqLoaded: !!window.fbq,
-      page: window.location.href,
       ts: new Date().toISOString()
     });
 <?php endif; ?>
@@ -1433,7 +1361,7 @@ window.fstAjaxUrl = '<?php echo esc_js( admin_url('admin-ajax.php') ); ?>';
             const pageViewID = window.fstLastPageViewId;
             if (pageViewID) {
               <?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
-              console.log('[FST] 📘 Invia PageView a Facebook Pixel (caricamento dinamico)', { eventID: pageViewID });
+              console.log('[FST] 📘 Invia PageView a Facebook Pixel (caricamento dinamico)');
               <?php endif; ?>
               window.fbq('track', 'PageView', {}, { eventID: pageViewID });
               window.fstFbPageViewSent = true; // Segna come inviato

@@ -2,6 +2,11 @@
 
 Formato basato su [Keep a Changelog](https://keepachangelog.com/it/).
 
+## [0.15.0] — Meta Test Events
+
+- Modalità test opzionale sul relay Meta/n8n con codice server, consenso marketing e blocco in caso di codice invalido. Il consenso è richiesto anche dagli invii normali al relay.
+- Storico diagnostico riservato agli amministratori: distingue risposta HTTP del relay e conteggio Meta riportato. Rimossi identificatori e valori cookie dai log di debug del percorso Meta.
+
 ## [0.14.1] - 2026-11-06 — Fix consenso iubenda (server e browser)
 
 ### Corretto

@@ -29,6 +29,9 @@ $options = array(
 	'ati_server_auth_value',
 	'ati_meta_dataset_id',
 	'ati_meta_capi_token',
+	'ati_meta_test_mode',
+	'ati_meta_test_event_code',
+	'ati_meta_relay_log',
 	// GA4 server-side.
 	'ati_ga4_server_id',
 	'ati_enable_ga4_server',
