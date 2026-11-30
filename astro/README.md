@@ -3,7 +3,7 @@
 Integrazione ESM `@alltracking/astro`, separata dal [plugin WordPress](../README.txt).
 Include il runtime browser estratto dal sito: consenso nativo con ricevute, adapter Cookiebot/iubenda, GA4/Meta oppure GTM, attribuzione in memoria e conversioni **confermate dal backend**. Nessuna dipendenza runtime aggiuntiva oltre al peer Astro. Sanity non è richiesto.
 
-**Non comprende un backend HTTP/database, un CRM, l'invio server-side GA4/CAPI/n8n, Clarity, tracker GHL o testi legali del sito originale.** Il backend del progetto deve implementare il contratto sotto. Senza backend/policy validi il consenso opzionale resta negato. Non sostituire la verifica delle ricevute con un endpoint che si limita a ripetere il JSON ricevuto.
+**Non comprende un backend HTTP/database, la verifica delle ricevute, un CRM, l'invio server-side GA4, Clarity, tracker GHL o testi legali del sito originale.** Per Meta include gli helper server [`@alltracking/astro/server`](#eventi-meta-server-side-alltrackingastroserver) (evento CAPI + invio al relay n8n o alla Graph API, stesso formato del plugin WordPress), ma la route che li chiama resta del progetto. Il backend del progetto deve implementare il contratto sotto. Senza backend/policy validi il consenso opzionale resta negato. Non sostituire la verifica delle ricevute con un endpoint che si limita a ripetere il JSON ricevuto.
 
 ## Installazione locale
 
@@ -19,7 +19,7 @@ npm pack --ignore-scripts
 Nel **progetto Astro destinatario**, installare il tarball prodotto:
 
 ```sh
-npm install /percorso/allTracking/astro/alltracking-astro-0.2.3.tgz
+npm install /percorso/allTracking/astro/alltracking-astro-0.3.0.tgz
 ```
 
 Richiede Astro `^7.2.0`; la fixture verifica **Astro 7.2.0**, Node 22.22.1 e npm 10.9.4. Il pacchetto dichiara Node >=22.18.0: rispettare anche i requisiti della versione Astro scelta (versioni più recenti possono richiedere Node più recente). Non installare la radice Git come dipendenza npm: quella contiene WordPress.
@@ -40,7 +40,7 @@ export default defineConfig({
 });
 ```
 
-Le opzioni mostrate corrispondono ai default, salvo `exclude` che per default contiene solo `/admin`. `disabled: true` impedisce richieste, consenso e tracking; restano installate solo le guardie di navigazione e dei form del ClientRouter descritte sotto. Opzioni sconosciute, booleani non booleani, endpoint esterni e percorsi invalidi sono rifiutati alla configurazione. Gli endpoint sono percorsi assoluti **same-origin**, senza query/fragment, percent-encoding o traversal; caratteri ammessi: lettere, cifre, `_`, `-`, punti interni e `/`. Per un progetto sotto `base`, specificare esplicitamente gli endpoint con il prefisso corretto: non viene indovinato.
+Le opzioni mostrate corrispondono ai default, salvo `exclude` che per default contiene solo `/admin`. `pageViewEndpoint` (per esempio `'/api/meta-pageview'`) è opzionale e **senza default**: se omesso il PageView server non viene mai richiesto (vedi [POST pageViewEndpoint](#post-pageviewendpoint-opzionale)). `disabled: true` impedisce richieste, consenso e tracking; restano installate solo le guardie di navigazione e dei form del ClientRouter descritte sotto. Opzioni sconosciute, booleani non booleani, endpoint esterni e percorsi invalidi sono rifiutati alla configurazione. Gli endpoint sono percorsi assoluti **same-origin**, senza query/fragment, percent-encoding o traversal; caratteri ammessi: lettere, cifre, `_`, `-`, punti interni e `/`. Per un progetto sotto `base`, specificare esplicitamente gli endpoint con il prefisso corretto: non viene indovinato.
 
 `exclude` sostituisce la lista di default: ogni voce esclude il percorso esatto e tutti i discendenti, non prefissi simili (`/admin` non esclude `/admin-help`), né glob. `/` esclude tutto. Il confronto decodifica il pathname. Anche `<html data-runtime="off">` esclude il documento. Le esclusioni sono un gate tracking, **non** un controllo di accesso alla pagina.
 
@@ -165,7 +165,7 @@ Oggetto pubblico, mai token/password/URL webhook. Esempio **da adattare**, tutto
 }
 ```
 
-`mode`: `off`, `direct` o `gtm`. Abilitare esplicitamente `enabled:true` e la modalità desiderata. Direct accetta `ga4Id: "G-..."` e/o `metaPixelId` numerico; GTM accetta `gtmId: "GTM-..."` e ignora gli ID diretti. ID invalidi vengono eliminati; stringhe truthy non attivano booleani. La configurazione è riletta a ogni documento; modifiche a una pagina aperta richiedono reload. GET fallito/config assente: tracking spento. Anche il consenso opzionale resta negato finché il JSON non contiene un `cmp` esplicito valido (`bridge`, `cookiebot`, `iubenda`): un errore di configurazione non deve eliminare l'intersezione con la CMP esterna. I flag normalizzati `serverGA4`, `serverMeta`, `serverN8n` mantengono il contratto upstream ma **non installano invii server** in questo pacchetto.
+`mode`: `off`, `direct` o `gtm`. Abilitare esplicitamente `enabled:true` e la modalità desiderata. Direct accetta `ga4Id: "G-..."` e/o `metaPixelId` numerico; GTM accetta `gtmId: "GTM-..."` e ignora gli ID diretti. ID invalidi vengono eliminati; stringhe truthy non attivano booleani. La configurazione è riletta a ogni documento; modifiche a una pagina aperta richiedono reload. GET fallito/config assente: tracking spento. Anche il consenso opzionale resta negato finché il JSON non contiene un `cmp` esplicito valido (`bridge`, `cookiebot`, `iubenda`): un errore di configurazione non deve eliminare l'intersezione con la CMP esterna. I flag normalizzati `serverGA4`, `serverMeta`, `serverN8n` mantengono il contratto upstream ma sono solo informativi (diagnostica/editor): **non attivano invii server**. Gli invii Meta server partono dal backend del progetto con gli helper `@alltracking/astro/server`; il PageView server richiede inoltre l'opzione `pageViewEndpoint`.
 
 ### GET policyEndpoint
 
@@ -218,6 +218,20 @@ Registrare la ricevuta **durevolmente**, append-only con timestamp server, prima
 
 La data d'esempio non è riutilizzabile: restituire la vera data server ISO corrente. Il browser richiede HTTP OK e tutti i campi coerenti e un timestamp più recente di 180 giorni, non oltre 24 ore avanti rispetto all'orologio del browser: la tolleranza evita di rifiutare ogni ricevuta ai visitatori con l'orologio indietro; la data salvata è limitata all'ora locale, quindi la scadenza non supera mai 180 giorni dalla data server. Il segnale server può differire dal client. Timeout, risposta parziale o mismatch non abilitano grant e non provocano retry automatici. Una ricevuta non autentica la persona, non lega un lead a un'identità, non è una protezione anti-bot: chi ne possiede una copia può ripresentarla durante la validità. Definire retention, diritti/cancellazione e audit per il progetto; questo pacchetto non promette revoca globale di copie esterne.
 
+### POST pageViewEndpoint (opzionale)
+
+Solo se l'opzione `pageViewEndpoint` è impostata. Il runtime invia **un solo** PageView server per documento, appena il consenso marketing **corrente** è concesso: al caricamento per chi ha già scelto, oppure più tardi quando il visitatore accetta (il PageView della pagina d'atterraggio non va perso). Mai senza marketing, mai da documenti esclusi o lasciati. Con errore di rete o risposta non 2xx è ammesso **un** solo nuovo tentativo, alla sincronizzazione successiva, con lo stesso `eventId`. Richiesta `keepalive`, `credentials:'same-origin'`, `redirect:'error'`, `referrerPolicy:'no-referrer'`:
+
+```json
+{
+  "eventId": "66666666-6666-4666-8666-666666666666",
+  "page": "https://www.esempio.it/servizi",
+  "tracking": {"consent": {"analytics": true, "marketing": true}, "attribution": {"fbc": "fb.1.1764500000000.ABC", "external_id": "…"}, "receipt": {"subjectId": "…", "receiptId": "…", "version": "…"}}
+}
+```
+
+`eventId` è `window.nativeTracking.pageViewId`, lo stesso `eventID` del Pixel `PageView` (direct e template GTM): Meta deduplica browser e server. Il backend deve verificare Origin/`Sec-Fetch-Site`, schema e limiti come per le ricevute; **rileggere dal database la ricevuta** (`tracking.receipt`, stesse regole delle conversioni sotto) e procedere solo con marketing confermato; scartare `eventId` già visti (**deduplica durevole**: un retry dopo una risposta persa ripresenta lo stesso id); poi chiamare `metaServerEvent({name:'PageView', eventId, url:page, consent:<consenso verificato>, attribution:tracking.attribution, ip, userAgent})` e `sendMetaEvents`. Rispondere `204`/`200` senza dati. Nessun invio se la verifica fallisce: il PageView resta solo del Pixel.
+
 ## Moduli e conversioni confermate
 
 Aggiungere `data-landing-form` ai form che devono ricevere hidden di attribuzione. I campi creati dal runtime sono marcati `data-attribution`, non sovrascrivono campi applicativi preesistenti e vengono aggiornati anche sui submit di form dinamici. L'applicazione resta responsabile di validazione, invio form, gestione errori e UI di conferma: un submit/click o HTTP 2xx non genera un lead automaticamente.
@@ -257,14 +271,48 @@ Il browser emette solo con configurazione attiva, `formEvents:true`, risposta co
 | Modalità | Visita | Conversione |
 |---|---|---|
 | Direct GA4 | Dopo analytics, senza query/referrer nel payload proprio | `generate_lead`, salvo `result.tracking.serverGA4 === true` |
-| Direct Meta | Dopo marketing | Pixel `Lead`, `eventID` uguale all'eventuale CAPI server |
+| Direct Meta | Dopo marketing: Pixel `PageView` con `eventID` = `pageViewId` (uguale al PageView server) | Pixel `Lead`, `eventID` uguale all'eventuale CAPI server |
 | GTM | Un contenitore per documento attivo, anche senza consenso | `dataLayer` `generate_lead` con `event_id`, mai tag diretti duplicati |
 
 **Migrazione GTM 0.2.3:** verificare il contenitore prima di aggiornare il sito. Il download di GTM avviene anche a consenso negato: non autorizza i tag al suo interno. L'ordine è `consent default` (quattro dinieghi), `gtm.js`, `consent update`, poi `{event:'alltracking_consent_update', analytics, marketing}` (booleani). L'ultimo paio si ripete solo al cambio effettivo, revoca inclusa. I booleani dell'evento sono uno snapshot, non un permesso: GTM può riprodurre una coda grant → revoca dopo il download. Ogni tag opzionale deve verificare anche la categoria **corrente** con `window.nativeConsent?.get()` immediatamente prima dell'invio (e di nuovo dopo caricamenti asincroni); API assente o categoria non `true` = nessun invio. Prima dell'upgrade provare in Preview anche grant → revoca mentre `gtm.js` è in attesa: al rilascio nessuna richiesta vendor. Non attivare tag opzionali su Initialization, All Pages o semplice submit. Per GA4 subordinare i tag analytics al consenso analytics; `generate_lead` resta una conferma separata con entrambi i consensi.
 
-Per il PageView Meta usare il sorgente Custom HTML [`gtm/meta-pageview.html`](gtm/meta-pageview.html) **al posto** del vecchio tag, non in aggiunta. Sostituire il segnaposto con l'ID numerico verificato. Trigger Custom Event: `alltracking_consent_update`, anche su diniego (il corpo deve poter revocare); nessun trigger di inizializzazione. Il tag rilegge il consenso marketing nativo, non sostituisce Pixel esistenti, inizializza un solo PageView per documento e non chiama endpoint WP. Non è un tag Lead. Rivedere anche tutti gli altri tag e verificare in Preview prima di qualsiasi attivazione: Consent Mode da solo non impedisce l'esecuzione di Custom HTML o i ping senza cookie.
+Per il PageView Meta usare il sorgente Custom HTML [`gtm/meta-pageview.html`](gtm/meta-pageview.html) **al posto** del vecchio tag, non in aggiunta. Sostituire il segnaposto con l'ID numerico verificato. Trigger Custom Event: `alltracking_consent_update`, anche su diniego (il corpo deve poter revocare); nessun trigger di inizializzazione. Il tag rilegge il consenso marketing nativo, non sostituisce Pixel esistenti, inizializza un solo PageView per documento e non chiama endpoint WP. Dalla 0.3.0 il PageView porta `eventID` = `window.nativeTracking.pageViewId` (se è un UUID v4 valido), così si deduplica con il PageView server dello stesso documento; aggiornare il tag nel contenitore. Non è un tag Lead. Rivedere anche tutti gli altri tag e verificare in Preview prima di qualsiasi attivazione: Consent Mode da solo non impedisce l'esecuzione di Custom HTML o i ping senza cookie.
 
-Se il backend ha tentato GA4 Measurement Protocol, `serverGA4:true` deve restare vero anche con timeout (consegna incerta), evitando un secondo invio browser. Non impostarlo solo perché il flag è configurato: senza vero clientId `_ga`, consenso e credenziali server l'evento resta del browser. Per CAPI usare lo stesso eventId e marketing verificato. In GA4 disabilitare eventi automatici dei moduli/Misurazione avanzata; in GTM usare solo `generate_lead` confermato. Non installare snippet GA/Meta/GTM/allTracking duplicati. La configurazione interna dei provider resta fuori dal controllo del pacchetto.
+Se il backend ha tentato GA4 Measurement Protocol, `serverGA4:true` deve restare vero anche con timeout (consegna incerta), evitando un secondo invio browser. Non impostarlo solo perché il flag è configurato: senza vero clientId `_ga`, consenso e credenziali server l'evento resta del browser. Per CAPI usare lo stesso eventId e marketing verificato (helper sotto). In GA4 disabilitare eventi automatici dei moduli/Misurazione avanzata; in GTM usare solo `generate_lead` confermato. Non installare snippet GA/Meta/GTM/allTracking duplicati. La configurazione interna dei provider resta fuori dal controllo del pacchetto.
+
+## Eventi Meta server-side (`@alltracking/astro/server`)
+
+Helper per il backend, senza `node:*` (Worker/edge e Node ≥22.18), che non lanciano eccezioni e non scrivono log. **Non verificano le ricevute**: il consenso passato deve essere quello già riletto dal database.
+
+```ts
+import {metaServerEvent, sendMetaEvents} from '@alltracking/astro/server';
+
+// Lead confermato: stesso eventId restituito al browser in {ok, confirmed, eventId}.
+const event = await metaServerEvent({
+  name: 'Lead',                       // 'Lead' | 'PageView'
+  eventId,                            // UUID v4 condiviso con il Pixel
+  url: pageUrl,                       // inviati solo origin + pathname
+  consent: verifiedConsent,           // dalla ricevuta verificata; serve marketing === true
+  attribution: tracking.attribution,  // rifiltrata: solo external_id, fbp, fbc
+  ip: clientIp, userAgent,            // IP validato IPv4/IPv6, UA max 512 caratteri
+  email, phone,                       // SHA-256 (email minuscola, telefono solo cifre, 6–15)
+});
+const result = await sendMetaEvents(event ? [event] : [], {
+  endpoint: env.N8N_META_WEBHOOK,     // https obbligatorio
+  pixelId: env.META_PIXEL_ID,         // → pixel_id (omesso con direct:true)
+  accessToken: env.META_CAPI_TOKEN,   // → access_token
+  testEventCode: env.META_TEST_CODE,  // vuoto = produzione
+  headers: {'X-Relay-Key': env.N8N_KEY},
+});
+```
+
+`metaServerEvent` restituisce `null` (nessun invio) senza marketing, con nome diverso da `PageView`/`Lead`, `eventId` non UUID v4 o URL non http(s). Evento prodotto: `event_name`, `event_time` (secondi; `time` accetta secondi o millisecondi), `event_source_url`, `action_source:'website'`, `event_id`, `user_data` con i soli campi validi.
+
+`sendMetaEvents` invia **la stessa busta del plugin WordPress**: `{data:[…], pixel_id?, access_token?, test_event_code?}`. Un solo workflow n8n può quindi servire WordPress e Astro. Con `direct:true` e `endpoint` = URL completo Graph API (`https://graph.facebook.com/<versione>/<pixel>/events`) la busta perde `pixel_id`. Un `testEventCode` non vuoto ma invalido (ammessi `A-Z a-z 0-9 _ -`, max 64) non invia nulla: mai ripiego sulla produzione. Esiti, identici al log relay WordPress: `meta_receipt` / `meta_zero` (`events_received` >0 / 0), `relay_ack_only` (2xx senza conteggio, per esempio n8n che risponde prima di Meta), `http_error`, `meta_error` (`error` nel JSON), `transport_error` (rete o timeout, default 5 s), più `skipped` (nessun evento valido) e `invalid_config` (endpoint non https o `pixelId` non numerico). Redirect non seguiti, così token e dati non finiscono su un altro host.
+
+**Nel workflow n8n accettare solo i nomi noti**: da Astro `PageView` e `Lead`; WordPress invia anche `ButtonClick`, `FormStart`, `deepInterest`, `deepPlus`. Scartare qualsiasi altro `event_name`.
+
+Deduplica: PageView server ↔ Pixel con `pageViewId`; Lead server ↔ Pixel con l'`eventId` confermato. Mantenere comunque un registro durevole degli `eventId` già inviati (retry del browser, retry applicativi).
 
 ## Dati e limiti
 

@@ -260,3 +260,23 @@ test('early guard never accepts a CMP/global grant or a pending native receipt',
   finishReceipt();await pending;
   w.document.cookie='_ga=receipt-confirmed; path=/';assert.equal(w.document.cookie,'_ga=receipt-confirmed');
 });
+
+test('pageViewEndpoint reaches the tracker: one receipt-bearing server PageView after the confirmed marketing grant',async t=>{
+  const {startAllTracking}=await load(),d=dom(),w=d.window;t.after(()=>w.close());
+  const posts=[];
+  w.fetch=async(url,init)=>{
+    if(url==='/track/pageview'){posts.push(JSON.parse(init.body));return Response.json({ok:true});}
+    return Response.json(init.method==='POST'?{ok:true,receipt:{...JSON.parse(init.body),createdAt:new Date().toISOString()}}:url.includes('policy')?policy:{...config,metaPixelId:'123456789'});
+  };
+  await startAllTracking(w,{pageViewEndpoint:'/track/pageview'});
+  await w.nativeConsent.set({analytics:true});
+  await new Promise(resolve=>setTimeout(resolve,0));
+  assert.equal(posts.length,0,'analytics-only grant sends nothing');
+  await w.nativeConsent.set({analytics:true,marketing:true});
+  await new Promise(resolve=>setTimeout(resolve,0));
+  assert.equal(posts.length,1);
+  assert.equal(posts[0].eventId,w.nativeTracking.pageViewId);
+  assert.deepEqual(posts[0].tracking.consent,{analytics:true,marketing:true});
+  assert.match(posts[0].tracking.receipt.receiptId,/^[0-9a-f-]{36}$/,'backend can verify the stored receipt before sending');
+  assert.deepEqual(w.fbq.queue.filter(x=>x[1]==='PageView'),[['track','PageView',{},{eventID:posts[0].eventId}]]);
+});

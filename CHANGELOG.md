@@ -2,6 +2,52 @@
 
 Formato basato su [Keep a Changelog](https://keepachangelog.com/it/).
 
+## [0.16.0] - 2026-11-30 — Eventi Meta server: Lead confermato, PageView dopo il consenso, deduplica
+
+### Aggiunto
+- **Lead Meta confermato dal server** per Fluent Forms, Elementor Pro e Contact Form 7
+  (`includes/meta-confirmed-lead.php`): il Lead verso n8n parte dall'hook PHP eseguito dopo
+  il salvataggio reale (`fluentform/submission_inserted`, `elementor_pro/forms/new_record`,
+  `wpcf7_mail_sent`), con email e telefono presi dai campi del form e hashati. Un invio
+  fallito non produce più un Lead. Al submit il browser genera l'event_id e lo passa nel campo
+  nascosto `fst_lead_event_id`; al successo invia solo il Pixel con lo stesso ID. Senza un
+  event_id valido (pagina in cache con il JavaScript precedente) il server non invia: il Lead
+  segue il percorso browser, quindi mai due Lead server per lo stesso invio. L'invio al relay
+  avviene a fine richiesta e, con PHP-FPM/LiteSpeed, dopo aver chiuso la risposta al form.
+  Gli altri form restano sul percorso browser (evento di successo o submit).
+- **GTM: event_id nel dataLayer.** Con Tag Manager attivo, per ogni evento inoltrato al server
+  il plugin pubblica `{event: 'fst_meta_event', fst_event_name, fst_event_id}`: il tag Meta
+  del contenitore può usare lo stesso eventID e Meta deduplica browser e server.
+
+### Corretto
+- **PageView server perso con consenso dato dopo il caricamento** (primo accesso con banner):
+  il server ora risponde `retry: true` quando non inoltra per mancanza di consenso e il
+  browser rimanda lo stesso PageView (stesso event_id del Pixel) quando il visitatore accetta.
+  Si rimanda solo dopo quella risposta esplicita, una richiesta per volta e al massimo tre
+  tentativi: verso n8n arriva al più un PageView per pagina. Il page_view GA4 server-side non
+  viene ripetuto.
+- **Endpoint pubblici accettavano qualsiasi evento.** `/wp-json/fst/v1/event` inoltrava a n8n
+  qualunque nome (es. un `Purchase` falso). Ora accetta solo `ButtonClick`, `FormStart`,
+  `Lead`, `deepInterest`, `deepPlus` (filtro `fst_server_event_names`), un event_id nel formato
+  del plugin e richieste dal sito stesso (`Origin`/`Sec-Fetch-Site`); lo stesso per il PageView
+  AJAX. Rimosso `FormSubmit`, non più inviato dal browser. Un nonce non è stato aggiunto:
+  per i visitatori anonimi è uguale per tutti e scade nelle pagine in cache.
+- **event_id riusato da eventi ravvicinati**: l'ID restava condiviso finché la richiesta
+  precedente non terminava, quindi due click rapidi avevano lo stesso event_id e Meta ne
+  scartava uno. Ora ogni evento ha il suo.
+- **IP del visitatore dietro proxy/CDN**: `client_ip_address` usava `REMOTE_ADDR` (l'IP di
+  Cloudflare o del proxy). Ora usa `CF-Connecting-IP`, `True-Client-IP`, `X-Real-IP` o il primo
+  IP pubblico di `X-Forwarded-For`, con ripiego su `REMOTE_ADDR` (filtro `fst_client_ip`).
+- Telefono per Meta senza il prefisso internazionale `00`; etichette e titoli troncati.
+- Log relay: `deepInterest` e `deepPlus` registrati con il loro nome invece di `custom`.
+
+### Test
+- `tests/meta-server-tests.php` (71): validazione richieste, IP, hash, PageView rimandato, Lead
+  confermato per Fluent/CF7/Elementor, doppio hook, pagina in cache.
+- `tests/tracking-inline-tests.js` (27): script inline eseguiti in jsdom (generati da
+  `tests/render-inline-js.php`); NOT RUN se jsdom (da `astro/node_modules`) o php mancano.
+- `tests/meta-relay-tests.php` aggiornato alle nuove regole.
+
 ## [0.15.0] — Meta Test Events
 
 - Modalità test opzionale sul relay Meta/n8n con codice server, consenso marketing e blocco in caso di codice invalido. Il consenso è richiesto anche dagli invii normali al relay.

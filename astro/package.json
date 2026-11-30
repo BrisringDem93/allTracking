@@ -1,6 +1,6 @@
 {
   "name": "@alltracking/astro",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "description": "Consent-first allTracking integration for Astro",
   "type": "module",
   "license": "UNLICENSED",
@@ -9,6 +9,7 @@
     ".": {"types": "./dist/index.d.ts", "default": "./dist/index.js"},
     "./client": {"types": "./dist/runtime.d.ts", "default": "./dist/runtime.js"},
     "./shared": {"types": "./dist/tracking.d.ts", "default": "./dist/tracking.js"},
+    "./server": {"types": "./dist/server.d.ts", "default": "./dist/server.js"},
     "./ConsentPanel.astro": "./src/ConsentPanel.astro",
     "./TrackingSettings.astro": "./src/TrackingSettings.astro",
     "./TrackingHead.astro": "./src/TrackingHead.astro"

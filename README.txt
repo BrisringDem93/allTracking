@@ -2,7 +2,7 @@
 
 Un plugin WordPress che consente di installare rapidamente Facebook Pixel, Google Analytics 4 e Google Tag Manager senza toccare il codice.
 
-Versione: 0.15.0
+Versione: 0.16.0
 
 == Meta Test Events e log server ==
 Impostazioni → Tracking Integration → Server-Side (n8n & Meta). Incolla il codice del dataset da
@@ -15,6 +15,36 @@ Meta (`events_received` oppure `error`) se si vuole vedere la ricevuta. Un sempl
 non la sostituisce. Verifica anche l'evento nel dataset corretto e poi disattiva il test.
 Il log nello stesso tab mostra le ultime 20 voci UTC senza WP_DEBUG; `meta_receipt` non prova
 attribuzione. Lo storico diagnostico non è un registro di audit garantito.
+
+== Eventi Meta inviati dal server (via n8n) ==
+Il plugin non chiama mai Meta direttamente: ogni evento va all'endpoint n8n configurato, solo con
+consenso marketing, nel formato `{data: [evento], pixel_id?, access_token?, test_event_code?}`.
+Ogni evento ha lo stesso `event_id` del Pixel (o del tag GTM), così Meta conta una sola volta.
+
+| Evento | Quando | Origine |
+|---|---|---|
+| PageView | a ogni pagina; se il consenso arriva dopo, appena il visitatore accetta (stesso event_id) | AJAX `fst_pageview` |
+| ButtonClick | click su link o bottoni `type="button"` (non i bottoni di invio) | REST `/wp-json/fst/v1/event` |
+| FormStart | primo campo toccato in un form | REST |
+| Lead | Fluent Forms, Elementor Pro, Contact Form 7: dall'hook PHP dopo il salvataggio reale | server |
+| Lead | altri form: all'evento di successo (evento JS personalizzato) o, se manca, al submit | REST |
+| deepInterest | 60% di scroll e 90 secondi sulla pagina | REST |
+| deepPlus | deepInterest e FormStart sulla stessa pagina | REST |
+
+L'endpoint REST accetta solo questi nomi (filtro `fst_server_event_names`), un event_id nel formato
+del plugin e richieste dal sito stesso. Consigliato anche nel workflow n8n: inoltrare a Meta solo
+questi nomi (il pacchetto Astro usa la stessa busta per `PageView` e `Lead`). Per i Lead confermati
+dal server il form riceve il campo nascosto `fst_lead_event_id`: alcuni plugin lo salvano
+nella voce, è un identificativo opaco senza dati personali. L'IP viene letto da
+`CF-Connecting-IP` / `True-Client-IP` / `X-Real-IP` / `X-Forwarded-For` se contengono un IP
+pubblico, altrimenti da `REMOTE_ADDR` (personalizzabile con il filtro `fst_client_ip`).
+
+Con Google Tag Manager il Pixel lo gestisce il contenitore. Per la deduplica il plugin pubblica
+nel dataLayer `{event: 'fst_meta_event', fst_event_name: 'Lead', fst_event_id: 'evt_…'}` per ogni
+evento inoltrato al server. Nel contenitore: variabili di livello dati `fst_event_name` e
+`fst_event_id`, trigger Evento personalizzato `fst_meta_event` con condizione sul nome, e nel tag
+Meta l'Event ID = `{{fst_event_id}}`. Non usare in parallelo altri trigger Meta (All Pages, invio
+form) per gli stessi eventi, altrimenti Meta li conta due volte.
 
 ## GA4 "server-side first" (conversioni confermate)
 

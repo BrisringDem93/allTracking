@@ -585,19 +585,11 @@ window.fstAjaxUrl = '<?php echo esc_js( admin_url('admin-ajax.php') ); ?>';
   // FUNZIONI HELPER EVENT ID E EXTERNAL ID
   // ========================================
   // L'event_id serve a condividere lo STESSO identificativo tra la chiamata a
-  // Facebook Pixel e quella al server (deduplica Meta): vive quanto il singolo
-  // invio, quindi basta una variabile in memoria. In precedenza era il cookie
-  // `fst_ev_id`, scritto anche senza consenso: nessuno storage senza consenso.
-  let _fstEventId = null;
-
-  function getEventId() {
-    if (_fstEventId) return _fstEventId;
-    _fstEventId = 'evt_' + Date.now() + '_' + Math.random().toString(36).slice(2);
-    return _fstEventId;
-  }
-
-  function clearEventId() {
-    _fstEventId = null;
+  // Facebook Pixel e quella al server (deduplica Meta). Ogni evento ne riceve uno
+  // nuovo: due eventi ravvicinati con lo stesso nome e lo stesso ID verrebbero
+  // fusi da Meta. Formato verificato dal server: evt_<millisecondi>_<base36>.
+  function newEventId() {
+    return 'evt_' + Date.now() + '_' + (Math.random().toString(36).slice(2, 12) || '0');
   }
   
   // Genera o recupera external_id persistente (come lato server).
@@ -700,112 +692,135 @@ window.fstAjaxUrl = '<?php echo esc_js( admin_url('admin-ajax.php') ); ?>';
     'Purchase','Schedule','Search','StartTrial','SubmitApplication','Subscribe','ViewContent'
   ];
 
+  // GTM: il plugin non invia il Pixel, lo fa il contenitore. Per ogni evento inoltrato
+  // al server espone nome e ID nel dataLayer, così il tag Meta in GTM può usare lo
+  // STESSO eventID ({{DLV fst_event_id}}) e Meta deduplica browser e server.
+  function pushGtmMetaEvent(name, id) {
+    if (!isTagManagerEnabled) return;
+    window.dataLayer = window.dataLayer || [];
+    window.dataLayer.push({ event: 'fst_meta_event', fst_event_name: name, fst_event_id: id });
+  }
+
+  // Pixel diretto (senza GTM), solo con consenso marketing e Pixel caricato.
+  // Restituisce true se l'evento è partito.
+  function firePixel(name, params, eventId, contact) {
+    if (isTagManagerEnabled || !window.marketingConsent || !window.fbq || !name) return false;
+    const fbParams = params || {};
+    // external_id per la tracciabilità cross-platform (stesso pseudonimo del server)
+    fbParams.external_id = getExternalId();
+    // Form Lead: email/telefono per l'Advanced Matching (fbq li hasha prima dell'invio).
+    if (contact && (contact.email || contact.phone)) {
+      const fbUserData = {};
+      if (contact.email) fbUserData.em = contact.email;
+      if (contact.phone) fbUserData.ph = contact.phone;
+      fbq('set', 'userData', fbUserData);
+    }
+    // Eventi standard (Lead, PageView, …) con track, gli altri con trackCustom.
+    const fbMethod = FB_STANDARD_EVENTS.indexOf(name) !== -1 ? 'track' : 'trackCustom';
+    fbq(fbMethod, name, fbParams, {eventID: eventId});
+    return true;
+  }
+
   function sendEvent(payload) {
-    payload.eventID = getEventId();
-    
+    payload.eventID = newEventId();
+
     // Aggiunge fbclid se disponibile
     const fbclid = getFbclid();
     if (fbclid) {
       payload.fbclid = fbclid;
     }
-    
-    // SEMPRE invia al server (per server-side tracking)
+
+    // SEMPRE invia al server: decide lui (consenso marketing) se inoltrare a n8n.
     fetch(endpoint, {
       method:'POST',
+      credentials:'same-origin',
       headers:{'Content-Type':'application/json'},
       body: JSON.stringify(payload)
-    }).finally(clearEventId);
-    
-    // NUOVO: Se Facebook Pixel è attivo (consenso marketing + pixel inizializzato),
-    // invia anche a Facebook con stesso eventID per deduplica
-    if (!isTagManagerEnabled && window.marketingConsent && window.fbq && payload.type) {
-      let fbEventName = payload.type;
-      let fbParams = payload.customData || {};
-      
-      // Aggiunge external_id ai parametri per tracciabilità cross-platform
-      const externalId = getExternalId();
-      fbParams.external_id = externalId;
+    }).catch(function(){});
 
-      // NUOVO: Se disponibili (form Lead), passa email/telefono per l'Advanced Matching.
-      // fbq hasha automaticamente questi valori lato client prima dell'invio a Facebook.
-      if (payload.email || payload.phone) {
-        const fbUserData = {};
-        if (payload.email) fbUserData.em = payload.email;
-        if (payload.phone) fbUserData.ph = payload.phone;
-        fbq('set', 'userData', fbUserData);
-      }
+    pushGtmMetaEvent(payload.type, payload.eventID);
 
-      // Mappa i tipi di eventi per Facebook Pixel standard
-      if (payload.type === 'ButtonClick') {
-        // Per i click sui bottoni, usiamo evento personalizzato
-        fbEventName = 'ButtonClick';
-      } else if (payload.type === 'FormStart') {
-        fbEventName = 'FormStart';
-      } else if (payload.type === 'Lead') {
-        fbEventName = 'Lead';
-      }
-      
-      // Facebook Pixel distingue eventi standard (track) da eventi personalizzati (trackCustom).
-      // Lead, PageView, ViewContent ecc. sono standard; tutti gli altri usano trackCustom.
-      const fbMethod = FB_STANDARD_EVENTS.indexOf(fbEventName) !== -1 ? 'track' : 'trackCustom';
-
-      
-      // Invia a Facebook Pixel con eventID per deduplica server/client
-      fbq(fbMethod, fbEventName, fbParams, {eventID: payload.eventID});
-      
-    } else if (!isTagManagerEnabled && !window.fbq) {
-      // Se fbq non è definito, significa che il Pixel non è stato caricato
+    // Pixel con lo stesso eventID del server, per la deduplica.
+    if (!firePixel(payload.type, payload.customData, payload.eventID, payload)) {
 <?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
-      console.warn('[FST] ⚠️ Facebook Pixel non caricato - consenso mancante o script non inizializzato');
-<?php endif; ?>
-    } else {
-<?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
-      console.warn('[FST] ⚠️ Facebook Pixel non inviato - nessun consenso marketing o evento non tracciato');
+      if (!isTagManagerEnabled) console.warn('[FST] ⚠️ Facebook Pixel non inviato - consenso mancante o Pixel non caricato');
 <?php endif; ?>
     }
-    
+
     return payload.eventID;
   }
-  
+
   // ========================================
   // PAGEVIEW TRACKING
   // ========================================
-  const pageViewID = getEventId();
-  window.fstLastPageViewId = pageViewID; // Salva l'ID per uso futuro
+  const pageViewID = newEventId();
+  window.fstLastPageViewId = pageViewID; // Stesso ID per Pixel, server e GTM
   window.fstFbPageViewSent = false; // Flag per evitare invii multipli
-  
-  
-  // Prepara dati per PageView
-  const pageViewData = {
-    action: 'fst_pageview',
-    event_id: pageViewID,
-    page_url: window.location.href,
-    page_title: document.title
-  };
-  
-  // Aggiunge fbclid se disponibile
-  const fbclid = getFbclid();
-  if (fbclid) {
-    pageViewData.fbclid = fbclid;
-  }
-  
-  // Invia PageView al server via AJAX (sempre, anche senza consenso)
-  
-  fetch(ajaxUrl, {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-    body: new URLSearchParams(pageViewData)
-  }).then(response => {
+  pushGtmMetaEvent('PageView', pageViewID);
+
+  // PageView server (Conversions API via n8n). Parte subito; il server lo inoltra solo
+  // con consenso marketing. Se il consenso arriva DOPO il caricamento (primo accesso con
+  // banner), il server risponde `retry: true` e il PageView viene rimandato con lo
+  // STESSO event_id quando il visitatore accetta. Al massimo un PageView arriva a n8n:
+  // si rimanda solo dopo una risposta esplicita "non inoltrato per consenso", mai su
+  // errori o risposte mancanti, e una sola richiesta per volta.
+  let pvAwaitingConsent = false;
+  let pvInFlight = false;
+  let pvRetries = 0;
+  const PV_RETRY_DELAYS = [0, 1500, 4000]; // il cookie del CMP può arrivare dopo il suo evento JS
+
+  function postServerPageView(isRetry) {
+    const pageViewData = {
+      action: 'fst_pageview',
+      event_id: pageViewID,
+      page_url: window.location.href,
+      page_title: document.title
+    };
+    const fbclid = getFbclid();
+    if (fbclid) pageViewData.fbclid = fbclid;
+    if (isRetry) pageViewData.retry = '1';
+
+    pvInFlight = true;
+    fetch(ajaxUrl, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+      body: new URLSearchParams(pageViewData)
+    }).then(function (response) {
 <?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
-    console.log('[FST] 🖥️ Server response status:', response.status);
+      console.log('[FST] 🖥️ Server response status:', response.status);
 <?php endif; ?>
-  })
-    .catch(err => {
+      return response.ok ? response.json() : null;
+    }).then(function (result) {
+      pvInFlight = false;
+      pvAwaitingConsent = !!(result && result.retry === true);
+      // Il consenso può essere arrivato mentre la richiesta era in volo.
+      if (pvAwaitingConsent) retryServerPageView();
+    }).catch(function (err) {
+      pvInFlight = false;
 <?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
       console.error('[FST] ⚠️ Errore server PageView:', err);
 <?php endif; ?>
     });
+  }
+
+  function retryServerPageView() {
+    if (!pvAwaitingConsent || pvInFlight || pvRetries >= PV_RETRY_DELAYS.length) return;
+    const consent = typeof window.hasMarketingConsent === 'function'
+      ? window.hasMarketingConsent()
+      : window.marketingConsent;
+    if (!consent) return;
+    const delay = PV_RETRY_DELAYS[pvRetries++];
+    pvInFlight = true; // blocca altri segnali di consenso durante l'attesa
+<?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
+    console.log('[FST] 🔁 PageView server rimandato dopo il consenso (stesso event_id)');
+<?php endif; ?>
+    setTimeout(function () { postServerPageView(true); }, delay);
+  }
+  // Chiamata dagli handler di consenso (script successivo) quando il marketing è concesso.
+  window.fstServerPageViewRetry = retryServerPageView;
+
+  postServerPageView(false);
 
   // Invia PageView a Facebook Pixel se il consenso è dato e lo script è già caricato
   if (!isTagManagerEnabled && window.marketingConsent && window.fbq && !window.fstFbPageViewSent) {
@@ -838,8 +853,6 @@ window.fstAjaxUrl = '<?php echo esc_js( admin_url('admin-ajax.php') ); ?>';
     console.warn('[FST] ⚠️ Facebook Pixel PageView non inviato - nessun consenso marketing');
 <?php endif; ?>
   }
-  
-  clearEventId();
 
   // ========================================
   // EVENT LISTENERS PER INTERAZIONI
@@ -906,7 +919,7 @@ window.fstAjaxUrl = '<?php echo esc_js( admin_url('admin-ajax.php') ); ?>';
 
   /* FORM SUBMIT */
   // Estrae email e telefono dal form inviato, per l'Advanced Matching lato Facebook
-  // e per l'hashing lato server (già gestito da fst_rest_event_handler per Lead/FormSubmit).
+  // e per l'hashing lato server (già gestito da fst_rest_event_handler per Lead).
   function getFormContact(form) {
     const emailField = form.querySelector('input[type="email"], input[name*="email" i], input[id*="email" i]');
     const phoneField = form.querySelector('input[type="tel"], input[name*="phone" i], input[name*="tel" i], input[id*="phone" i], input[id*="tel" i]');
@@ -992,8 +1005,76 @@ window.fstAjaxUrl = '<?php echo esc_js( admin_url('admin-ajax.php') ); ?>';
     sendEvent(payload);
   }
 
+  // ---- Lead confermato dal SERVER (Fluent Forms, Elementor Pro, Contact Form 7) ----
+  // Questi plugin hanno un hook PHP eseguito dopo il salvataggio reale: il Lead verso
+  // n8n/Meta lo invia il server (includes/meta-confirmed-lead.php), mai il browser.
+  // Al submit il browser genera l'event_id e lo mette nel campo nascosto
+  // fst_lead_event_id, che viaggia con la submission; al successo invia SOLO il Pixel
+  // (o il dataLayer GTM) con lo stesso ID, così Meta deduplica browser e server.
+  const fstServerLeadProviders = <?php echo wp_json_encode( function_exists( 'fst_meta_lead_providers' ) ? fst_meta_lead_providers() : array() ); ?>;
+
+  function fstServerLeadProvider(form) {
+    if (!form || typeof form.matches !== 'function') return '';
+    try {
+      if (fstServerLeadProviders.indexOf('fluentform') !== -1 && form.matches('.frm-fluent-form, [class*="fluent_form"]')) return 'fluentform';
+      if (fstServerLeadProviders.indexOf('cf7') !== -1 && form.matches('.wpcf7-form')) return 'cf7';
+      if (fstServerLeadProviders.indexOf('elementor') !== -1 && form.matches('.elementor-form')) return 'elementor';
+    } catch (err) {}
+    return '';
+  }
+
+  const _fstServerLead = (typeof WeakMap !== 'undefined') ? new WeakMap() : null;
+  let _fstLastServerLeadForm = null;
+
+  // Fase di CATTURA: gira prima dei gestori dei plugin form, che leggono i campi del
+  // form per inviarli. Ogni tentativo riceve un ID nuovo; vale quello dell'invio riuscito.
+  document.addEventListener('submit', function (e) {
+    const form = e.target;
+    if (!_fstServerLead || !fstServerLeadProvider(form)) return;
+    const id = newEventId();
+    let input = form.querySelector('input[name="fst_lead_event_id"]');
+    if (!input) {
+      input = document.createElement('input');
+      input.type = 'hidden';
+      input.name = 'fst_lead_event_id';
+      form.appendChild(input);
+    }
+    input.value = id;
+    _fstServerLead.set(form, { id: id, payload: fstBuildLeadPayload(form) });
+    _fstLastServerLeadForm = form;
+<?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
+    console.log('[FST] Submit form con Lead confermato dal server: event_id passato al server');
+<?php endif; ?>
+  }, true);
+
+  // Successo confermato dal provider: solo Pixel / dataLayer, il server ha già il Lead.
+  function fstServerLeadPixel(form) {
+    if (!_fstServerLead) return;
+    if (!form && _fstLastServerLeadForm) form = _fstLastServerLeadForm;
+    const pending = form ? _fstServerLead.get(form) : null;
+    if (!pending) return; // già inviato (alcuni provider emettono il successo due volte)
+    _fstServerLead.delete(form);
+    if (form === _fstLastServerLeadForm) _fstLastServerLeadForm = null;
+    pushGtmMetaEvent('Lead', pending.id);
+    firePixel('Lead', pending.payload.customData, pending.id, pending.payload);
+<?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
+    console.log('[FST] Lead confermato: Pixel con lo stesso event_id del server');
+<?php endif; ?>
+  }
+
+  // true se il segnale di successo riguarda un form con Lead confermato dal server.
+  function fstHandledByServer(form) {
+    if (fstServerLeadProvider(form) || (!form && _fstLastServerLeadForm)) {
+      fstServerLeadPixel(form);
+      return true;
+    }
+    return false;
+  }
+
   document.addEventListener('submit', e => {
     const form = e.target;
+    // Lead inviato dal server dopo il salvataggio reale: niente invio dal browser.
+    if (fstServerLeadProvider(form)) return;
     const payload = fstBuildLeadPayload(form);
     if (fstHasSuccessHandler(form)) {
       // Attende l'evento di successo del provider (niente Lead sui tentativi falliti).
@@ -1005,7 +1086,7 @@ window.fstAjaxUrl = '<?php echo esc_js( admin_url('admin-ajax.php') ); ?>';
       return;
     }
 <?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
-    console.log('[FST] FormSubmit (Meta/n8n) - form senza evento di successo, invio al submit');
+    console.log('[FST] Lead (Meta/n8n) - form senza evento di successo, invio al submit');
 <?php endif; ?>
     sendEvent(payload);
   });
@@ -1014,11 +1095,17 @@ window.fstAjaxUrl = '<?php echo esc_js( admin_url('admin-ajax.php') ); ?>';
   if (window.jQuery) {
     try {
       window.jQuery(document).on('fluentform_submission_success', function (ev, data) {
-        const form = (data && data.form && data.form[0]) ? data.form[0] : (ev && ev.target);
+        const form = (data && data.form && data.form[0]) ? data.form[0] : (ev && ev.target && ev.target.tagName === 'FORM' ? ev.target : null);
 <?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
         console.log('[FST] Lead Meta/n8n confermato (fluentform_submission_success)');
 <?php endif; ?>
+        if (fstHandledByServer(form)) return;
         fstFlushLead(form);
+      });
+      // Elementor Pro: `submit_success` sul form dopo la risposta positiva del server.
+      window.jQuery(document).on('submit_success', function (ev) {
+        const form = ev && ev.target && ev.target.tagName === 'FORM' ? ev.target : null;
+        if (form && fstServerLeadProvider(form) === 'elementor') fstServerLeadPixel(form);
       });
     } catch (err) {}
   }
@@ -1028,7 +1115,11 @@ window.fstAjaxUrl = '<?php echo esc_js( admin_url('admin-ajax.php') ); ?>';
 <?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
     console.log('[FST] Lead Meta/n8n confermato (wpcf7mailsent)');
 <?php endif; ?>
-    fstFlushLead(ev.target);
+    // CF7 ≥ 5.4 emette l'evento sul form; le versioni precedenti sul div .wpcf7 che lo contiene.
+    const target = ev && ev.target;
+    const form = target && target.tagName === 'FORM' ? target : (target && target.querySelector ? target.querySelector('form') : null);
+    if (fstHandledByServer(form)) return;
+    fstFlushLead(form);
   }, false);
 
   // Conferma di successo: evento JS personalizzato per i form custom.
@@ -1417,6 +1508,9 @@ window.fstAjaxUrl = '<?php echo esc_js( admin_url('admin-ajax.php') ); ?>';
     if(newConsent){
       window.fstPersistUid && window.fstPersistUid();
       loadFacebookPixelDynamically();
+      // PageView server non inoltrato al caricamento per mancanza di consenso: ora parte,
+      // con lo stesso event_id del Pixel (no-op se era già stato inoltrato).
+      window.fstServerPageViewRetry && window.fstServerPageViewRetry();
     }else{
       removeFacebookPixel();
     }
@@ -1521,6 +1615,9 @@ window.fstAjaxUrl = '<?php echo esc_js( admin_url('admin-ajax.php') ); ?>';
   <?php endif; ?>
 
   window.marketingConsent = hasMarketingConsent();
+  // Questo script può essere sbloccato dal CMP solo dopo il consenso (data-category):
+  // in quel caso il cambio non viene visto dal polling, quindi si verifica subito.
+  if (window.marketingConsent && window.fstServerPageViewRetry) window.fstServerPageViewRetry();
 <?php if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) : ?>
   logConsentSnapshot('initial-marketing-consent');
 <?php endif; ?>

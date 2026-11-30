@@ -73,7 +73,7 @@ export function startAllTracking(w: Window, options: Options = {}): Promise<void
     for (const element of w.document.querySelectorAll('[data-policy-version]')) element.textContent = validVersion ? String(policy.version) : '';
     mountConsentUI(w, consent, ready);
     diagnostics = mountDiagnostics(w, config.debug, tracking, {guard:config.guard.mode, cmpValid:validCMP, ready});
-    if (tracking.enabled) w.nativeTracking = createTracking(w, tracking, active);
+    if (tracking.enabled) w.nativeTracking = createTracking(w, tracking, active, {pageViewEndpoint: config.pageViewEndpoint});
   };
   // Modules injected at the page stage can also be called by a manual entry.
   w.allTrackingRuntime = w.document.readyState === 'loading'
