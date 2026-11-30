@@ -63,3 +63,17 @@ test('off and disabled never inject head enforcement, even when public diagnosti
     assert.deepEqual(calls.map(x=>x[0]),['page']);
   }
 });
+
+test('pageViewEndpoint is optional, validated and stable under re-normalization',async()=>{
+  const {normalizeOptions}=await import('../src/options.ts');
+  assert.equal(Object.hasOwn(normalizeOptions(),'pageViewEndpoint'),false,'omitted = beacon off');
+  const normalized=normalizeOptions({pageViewEndpoint:'/api/pageview'});
+  assert.equal(normalized.pageViewEndpoint,'/api/pageview');
+  assert.deepEqual(normalizeOptions(normalized),normalized);
+  assert.deepEqual(normalizeOptions(normalizeOptions()),normalizeOptions());
+  for(const pageViewEndpoint of ['','https://evil.test/pv','/pv?x=1','/pv#h','//evil.test/pv',null,1])assert.throws(()=>normalizeOptions({pageViewEndpoint}),/path/i,String(pageViewEndpoint));
+  const {default:allTracking}=await import(entry);
+  const calls=[];
+  allTracking({pageViewEndpoint:'/api/pageview'}).hooks['astro:config:setup']({injectScript:(...args)=>calls.push(args)});
+  assert.match(calls[0][1],/"pageViewEndpoint":"\/api\/pageview"/);
+});

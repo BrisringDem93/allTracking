@@ -129,3 +129,123 @@ test('browser: zero tag/storage/hidden prima del consenso; grant separati e ness
   assert.equal(JSON.stringify(w.dataLayer).includes('fbclid='), false);
   d.window.close();
 });
+
+const UUID4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+const beaconFetch = (calls, reply = () => Response.json({ok:true})) => async (url, init) => { calls.push({url, init, body:JSON.parse(init.body)}); return reply(calls.length); };
+
+test('direct Pixel PageView carries the document pageViewId as eventID', () => {
+  const d = dom(), w = d.window;
+  w.allTrackingConsent = {analytics:false, marketing:true};
+  const tracker = client.createTracking(w, config);
+  assert.match(tracker.pageViewId, UUID4);
+  assert.deepEqual(w.fbq.queue.filter(x => x[1] === 'PageView'), [['track','PageView',{}, {eventID:tracker.pageViewId}]]);
+  d.window.close();
+});
+
+test('server PageView beacon: off when unset, never without marketing, once when consent arrives later', async () => {
+  const off = dom(), calls = [];
+  off.window.allTrackingConsent = {analytics:true, marketing:true};
+  off.window.fetch = beaconFetch(calls);
+  client.createTracking(off.window, config);
+  await flush();
+  assert.equal(calls.length, 0, 'no pageViewEndpoint = no request');
+  off.window.close();
+
+  const d = dom(), w = d.window;
+  w.fetch = beaconFetch(calls);
+  const tracker = client.createTracking(w, config, () => true, {pageViewEndpoint:'/api/pageview'});
+  w.allTrackingConsent = {analytics:true, marketing:false};
+  w.dispatchEvent(new w.Event('alltracking:consent'));
+  await flush();
+  assert.equal(calls.length, 0, 'analytics alone never sends a Meta PageView');
+  w.allTrackingConsent = {analytics:true, marketing:true};
+  w.dispatchEvent(new w.Event('alltracking:consent'));
+  w.dispatchEvent(new w.Event('alltracking:consent'));
+  w.document.querySelector('form').dispatchEvent(new w.Event('submit', {bubbles:true}));
+  await flush();
+  w.dispatchEvent(new w.Event('alltracking:consent'));
+  await flush();
+  assert.equal(calls.length, 1, 'one server PageView per document');
+  const [{url, init, body}] = calls;
+  assert.equal(url, '/api/pageview');
+  assert.equal(init.method, 'POST');
+  assert.equal(init.keepalive, true);
+  assert.equal(init.credentials, 'same-origin');
+  assert.equal(init.redirect, 'error');
+  assert.equal(init.referrerPolicy, 'no-referrer');
+  assert.equal(body.eventId, tracker.pageViewId);
+  assert.equal(body.page, 'https://site.test/');
+  assert.deepEqual(body.tracking.consent, {analytics:true, marketing:true});
+  assert.equal(body.tracking.attribution.fbclid, 'CLICK');
+  assert.deepEqual(w.fbq.queue.filter(x => x[1] === 'PageView'), [['track','PageView',{}, {eventID:body.eventId}]], 'Pixel and server share the id');
+  assert.equal(JSON.stringify(body).includes('private@'), false);
+  d.window.close();
+});
+
+test('server PageView beacon retries once after a failure, then stops', async () => {
+  for (const failure of [() => { throw new TypeError('offline'); }, () => Response.json({}, {status:503})]) {
+    const d = dom(), w = d.window, calls = [];
+    w.fetch = beaconFetch(calls, failure);
+    w.allTrackingConsent = {analytics:false, marketing:true};
+    client.createTracking(w, config, () => true, {pageViewEndpoint:'/api/pageview'});
+    await flush();
+    for (let i = 0; i < 3; i++) { w.dispatchEvent(new w.Event('alltracking:consent')); await flush(); }
+    assert.equal(calls.length, 2, 'first attempt + one retry');
+    assert.equal(calls[0].body.eventId, calls[1].body.eventId, 'the retry reuses the same eventId');
+    d.window.close();
+  }
+  const d = dom(), w = d.window, calls = [];
+  w.fetch = beaconFetch(calls, n => n === 1 ? Response.json({}, {status:500}) : Response.json({ok:true}));
+  w.allTrackingConsent = {analytics:false, marketing:true};
+  client.createTracking(w, config, () => true, {pageViewEndpoint:'/api/pageview'});
+  await flush();
+  for (let i = 0; i < 3; i++) { w.dispatchEvent(new w.Event('alltracking:consent')); await flush(); }
+  assert.equal(calls.length, 2, 'retry succeeded: nothing more');
+  d.window.close();
+});
+
+test('server PageView beacon in GTM mode and inactive documents; endpoint validated', async () => {
+  const d = dom(), w = d.window, calls = [];
+  w.fetch = beaconFetch(calls);
+  w.Cookiebot = {consent:{statistics:false, marketing:true}};
+  const gtm = {...config, mode:'gtm', gtmId:'GTM-TEST123', cmp:'cookiebot'};
+  const first = client.createTracking(w, gtm, () => true, {pageViewEndpoint:'/api/pageview'});
+  assert.equal(client.createTracking(w, gtm).pageViewId, first.pageViewId, 'cached GTM tracker keeps its id');
+  await flush();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].body.eventId, first.pageViewId);
+  d.window.close();
+
+  const idle = dom(), idleCalls = [];
+  idle.window.fetch = beaconFetch(idleCalls);
+  idle.window.allTrackingConsent = {analytics:true, marketing:true};
+  client.createTracking(idle.window, config, () => false, {pageViewEndpoint:'/api/pageview'});
+  await flush();
+  assert.equal(idleCalls.length, 0, 'inactive document never sends');
+  idle.window.close();
+
+  for (const pageViewEndpoint of ['https://evil.test/pv', '/pv?x=1', 'pv', '']) {
+    const v = dom();
+    assert.throws(() => client.createTracking(v.window, config, () => true, {pageViewEndpoint}), /path/i, pageViewEndpoint);
+    v.window.close();
+  }
+});
+
+test('Astro GTM Meta example reuses nativeTracking.pageViewId as eventID when valid', () => {
+  const html = readFileSync(new URL('../gtm/meta-pageview.html',import.meta.url),'utf8');
+  const script = html.trim().slice('<script>'.length,-'</script>'.length).replace('REPLACE_WITH_PIXEL_ID','123456789');
+  for (const [pageViewId, expected] of [
+    ['66666666-6666-4666-8666-666666666666', [['track','PageView',{}, {eventID:'66666666-6666-4666-8666-666666666666'}]]],
+    ['not-a-uuid', [['track','PageView']]],
+  ]) {
+    const d = dom(), w = d.window;
+    w.nativeConsent = {get:() => ({marketing:true})};
+    w.nativeTracking = {pageViewId};
+    runInNewContext(script,{window:w,document:w.document});
+    w.document.scripts[0].onload();
+    const calls = Array.from(w.fbq.queue, x => Array.from(x));
+    assert.deepEqual(JSON.parse(JSON.stringify(calls.filter(x => x[0] === 'track'))), expected);
+    d.window.close();
+  }
+});

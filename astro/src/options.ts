@@ -8,13 +8,15 @@ export interface Options {
   configEndpoint?: string;
   policyEndpoint?: string;
   consentEndpoint?: string;
+  /** Optional same-origin POST target for the server PageView beacon. Omitted = beacon off. */
+  pageViewEndpoint?: string;
   guard?: GuardOptions;
   debug?: DebugSettings;
 }
 
 export function normalizeOptions(value: Options = {}) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Invalid options');
-  const keys = ['disabled','exclude','configEndpoint','policyEndpoint','consentEndpoint','guard','debug'];
+  const keys = ['disabled','exclude','configEndpoint','policyEndpoint','consentEndpoint','pageViewEndpoint','guard','debug'];
   for (const key of Object.keys(value)) if (!keys.includes(key)) throw new TypeError(`Unknown option: ${key}`);
   if (value.disabled !== undefined && typeof value.disabled !== 'boolean') throw new TypeError('disabled must be boolean');
   // Mandatory separators keep matching linear: an optional "/" between repeated segments backtracks exponentially.
@@ -34,6 +36,8 @@ export function normalizeOptions(value: Options = {}) {
     configEndpoint: path(value.configEndpoint ?? '/api/tracking-config'),
     policyEndpoint: path(value.policyEndpoint ?? '/api/consent-policy'),
     consentEndpoint: path(value.consentEndpoint ?? '/api/consent'),
+    // Omitted when unset: normalized options are re-normalized (inline head, page bootstrap).
+    ...(value.pageViewEndpoint === undefined ? {} : {pageViewEndpoint: path(value.pageViewEndpoint)}),
     guard: normalizeGuard(value.guard),
     debug: {...debug},
   };

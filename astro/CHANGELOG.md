@@ -2,6 +2,19 @@
 
 Formato basato su [Keep a Changelog](https://keepachangelog.com/it/). Versioni del solo pacchetto Astro, indipendenti da quelle del plugin WordPress (vedi `../CHANGELOG.md`).
 
+## [0.3.0] - 2026-11-30 — Eventi Meta server-side
+
+### Aggiunto
+- **Helper server `@alltracking/astro/server`**: `metaServerEvent()` costruisce l'evento Conversions API (`PageView`/`Lead`) solo con consenso marketing già verificato, `eventId` UUID v4 e URL http(s); invia solo origin + pathname, IP/UA validati, `external_id`/`fbp`/`fbc` rifiltrati, email e telefono in SHA-256 (telefono: solo cifre, senza prefisso internazionale `00`, come il plugin WordPress). `sendMetaEvents()` invia la **stessa busta del plugin WordPress** (`{data, pixel_id?, access_token?, test_event_code?}`) al relay n8n o, con `direct:true`, alla Graph API, e classifica la risposta come il log relay WordPress (`meta_receipt`, `meta_zero`, `relay_ack_only`, `http_error`, `meta_error`, `transport_error`). Codice test invalido = nessun invio, mai ripiego sulla produzione. Nessun `node:*`: funziona su Worker/edge.
+- **PageView server opzionale** (`pageViewEndpoint`, spento per default): un solo POST per documento con `{eventId, page, tracking}` appena il consenso marketing corrente è concesso, anche se arriva dopo il caricamento; un solo nuovo tentativo dopo errore di rete o risposta non 2xx. Il backend verifica la ricevuta e usa gli helper server.
+- `window.nativeTracking.pageViewId`: UUID del documento condiviso fra Pixel e server.
+
+### Corretto
+- **PageView Pixel senza `eventID`**: in modalità direct e nel template GTM `gtm/meta-pageview.html` il PageView ora usa `eventID` = `pageViewId`, quindi Meta può deduplicarlo con il PageView server. Aggiornare il tag nel contenitore GTM.
+
+### Test
+- `tests/server.test.mjs` (consenso, validazioni, hash con vettore SHA-256 noto, busta, esiti, timeout), beacon e `eventID` in `tracking-browser`, opzione in `integration` e `runtime`, tipi del nuovo export e `eventID` del Pixel nella fixture con il tarball reale. 136 test.
+
 ## [0.2.3] - 2026-11-27 — Ciclo consenso GTM
 
 - GTM parte una volta con default negato e notifica `alltracking_consent_update` sul primo stato e sui cambi effettivi. Verificare i trigger prima dell'upgrade; esempio Meta per Astro senza relay WordPress in `gtm/meta-pageview.html`.

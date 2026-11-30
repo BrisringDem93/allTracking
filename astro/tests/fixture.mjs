@@ -18,7 +18,7 @@ mkdirSync(join(fixture, 'src/pages/admin'), {recursive:true});
 const [packed] = JSON.parse(run(['pack','--ignore-scripts','--json','--pack-destination',fixture]));
 for(const path of ['dist/runtime.js','dist/early.inline.js','dist/settings-client.js','src/ConsentPanel.astro','src/TrackingSettings.astro','src/TrackingHead.astro'])assert.ok(packed.files.some(file=>file.path===path),`pack includes ${path}`);
 assert.ok(packed.files.every(file => file.path === 'package.json' || file.path === 'README.md' || file.path === 'gtm/meta-pageview.html' || file.path.startsWith('dist/') || ['src/ConsentPanel.astro','src/TrackingSettings.astro','src/TrackingHead.astro'].includes(file.path)));
-assert.equal(packed.version,'0.2.3');
+assert.equal(packed.version,'0.3.0');
 assert.ok(packed.files.some(f => f.path === 'gtm/meta-pageview.html'));
 writeFileSync(join(fixture,'package.json'), JSON.stringify({name:'alltracking-fixture', private:true, type:'module', scripts:{build:'astro build'}, dependencies:{astro:'7.2.0','@alltracking/astro':`file:./${packed.filename}`}}));
 console.log(run(['install','--ignore-scripts','--no-audit','--no-fund','--offline'], fixture));
@@ -42,7 +42,7 @@ writeFileSync(join(fixture,'src/pages/admin/tracking.astro'), `---
 import TrackingSettings from '@alltracking/astro/TrackingSettings.astro';
 ---
 <html lang="it"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><title>Settings fixture</title></head><body>${sentinel}<TrackingSettings initial={{tracking:{enabled:true,mode:'direct',ga4Id:'G-TEST123',secret:'PRIVATE_BACKEND_SECRET'},guard:{mode:'off',rules:[]},debug:{mode:'off'},token:'PRIVATE_BACKEND_SECRET'}} /></body></html>`);
-writeFileSync(join(fixture,'consumer.ts'), `import allTracking, {type Options,type GuardOptions,type CookieRule} from '@alltracking/astro'; import {startAllTracking} from '@alltracking/astro/client'; import {normalizeConfig, sanitizeAttribution} from '@alltracking/astro/shared'; const rules: CookieRule[]=[]; const guard: GuardOptions={mode:'enforce',rules}; const options: Options = {exclude:['/admin'],guard,debug:{mode:'public',settingsPath:'/admin/tracking'}}; allTracking(options); startAllTracking(window, options); window.allTrackingGuard?.evaluate('_ga'); window.nativeTracking?.confirm({ok:true}, {analytics:false,marketing:false}); window.nativeConsent?.set({analytics:true}); sanitizeAttribution({},normalizeConfig({}).enabled ? {analytics:true,marketing:true} : {analytics:false,marketing:false});`);
+writeFileSync(join(fixture,'consumer.ts'), `import allTracking, {type Options,type GuardOptions,type CookieRule} from '@alltracking/astro'; import {startAllTracking} from '@alltracking/astro/client'; import {normalizeConfig, sanitizeAttribution} from '@alltracking/astro/shared'; const rules: CookieRule[]=[]; const guard: GuardOptions={mode:'enforce',rules}; const options: Options = {exclude:['/admin'],guard,debug:{mode:'public',settingsPath:'/admin/tracking'}}; allTracking(options); startAllTracking(window, options); window.allTrackingGuard?.evaluate('_ga'); window.nativeTracking?.confirm({ok:true}, {analytics:false,marketing:false}); window.nativeConsent?.set({analytics:true}); sanitizeAttribution({},normalizeConfig({}).enabled ? {analytics:true,marketing:true} : {analytics:false,marketing:false}); import {metaServerEvent, sendMetaEvents, type MetaServerEvent, type MetaRelayResult} from '@alltracking/astro/server'; const pageViewId: string | undefined = window.nativeTracking?.pageViewId; const withBeacon: Options = {pageViewEndpoint:'/api/pageview'}; allTracking(withBeacon); const relayed: Promise<MetaRelayResult> = metaServerEvent({name:'PageView', eventId:pageViewId ?? '', url:'https://independent.test/', consent:{analytics:false,marketing:true}, ip:'203.0.113.7'}).then((event: MetaServerEvent | null) => sendMetaEvents(event ? [event] : [], {endpoint:'https://relay.test/webhook', pixelId:'123456789', testEventCode:'TEST123'})); void relayed;`);
 execFileSync(process.execPath, [join(root,'node_modules/typescript/lib/tsc.js'),'--ignoreConfig','--noEmit','--strict','--skipLibCheck','--module','NodeNext','--target','ES2022',join(fixture,'consumer.ts')], {cwd:fixture, encoding:'utf8', stdio:'pipe', timeout:60000});
 console.log(run(['run','build'], fixture));
 const html = readFileSync(join(fixture,'dist/index.html'),'utf8');
@@ -165,6 +165,8 @@ try {
         w.nativeTracking.confirm(response, submitted); w.nativeTracking.confirm(response, submitted);
         assert.equal(w.dataLayer.filter(event => event[1] === 'generate_lead').length,1);
         assert.equal(w.fbq.queue.filter(event => event[1] === 'Lead').length,1);
+        assert.match(w.nativeTracking.pageViewId,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+        assert.deepEqual([...w.fbq.queue].filter(event => event[1] === 'PageView').map(event => event[3]?.eventID),[w.nativeTracking.pageViewId],'built Pixel PageView carries the server dedup id');
         assert.equal(JSON.stringify(w.dataLayer).includes('private@example.test'),false);
         const withdrawal=w.nativeConsent.set({analytics:false, marketing:false});
         assert.equal(w.document.cookie,'session=essential','withdrawal purges configured names only');await withdrawal;

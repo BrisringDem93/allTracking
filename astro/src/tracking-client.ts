@@ -1,4 +1,5 @@
 import {collectAttribution, normalizeConfig, normalizeConsent, readConsent, record, UUID} from './tracking.ts';
+import {normalizeOptions} from './options.ts';
 
 type TrackingWindow = Window & {
   dataLayer?: unknown[];
@@ -15,20 +16,25 @@ declare global {
 const gtmClients = new WeakMap<Document, ReturnType<typeof trackingClient>>();
 
 /** Nessun consenso viene salvato qui: la CMP resta l'unica fonte. */
-export function createTracking(w: TrackingWindow, value: unknown, active: () => boolean = () => true) {
+export function createTracking(w: TrackingWindow, value: unknown, active: () => boolean = () => true, options: {pageViewEndpoint?: string} = {}) {
   const config = normalizeConfig(value);
+  const pageViewEndpoint = options.pageViewEndpoint === undefined ? '' : normalizeOptions({pageViewEndpoint: options.pageViewEndpoint}).pageViewEndpoint ?? '';
   if (config.enabled && config.mode === 'gtm' && config.gtmId) {
     const current = gtmClients.get(w.document);
     if (current) return current;
   }
-  return trackingClient(w, config, active);
+  return trackingClient(w, config, active, pageViewEndpoint);
 }
 
-function trackingClient(w: TrackingWindow, config: ReturnType<typeof normalizeConfig>, active: () => boolean) {
+function trackingClient(w: TrackingWindow, config: ReturnType<typeof normalizeConfig>, active: () => boolean, pageViewEndpoint: string) {
   w.nativeConsent?.useCMP(config.cmp,config.ga4Id);
   let attribution: Record<string, string> = {};
   let gaLoaded = false, metaLoaded = false;
   let lastGTM: ReturnType<typeof normalizeConsent> | undefined;
+  // One PageView id per document: Pixel eventID == server PageView event_id, so Meta deduplicates.
+  let pageViewId = '';
+  try { const id = w.crypto.randomUUID(); if (UUID.test(id)) pageViewId = id; } catch { /* no entropy: Pixel without eventID, no beacon */ }
+  let beaconAttempts = 0, beaconBusy = false, beaconDone = false;
   const storage = (analytics: boolean, marketing: boolean) => ({analytics_storage: analytics ? 'granted' : 'denied', ad_storage: marketing ? 'granted' : 'denied', ad_user_data: marketing ? 'granted' : 'denied', ad_personalization: marketing ? 'granted' : 'denied'});
   const page = w.location.origin + w.location.pathname;
   const tag = (src: string) => {
@@ -60,8 +66,21 @@ function trackingClient(w: TrackingWindow, config: ReturnType<typeof normalizeCo
     const receipt = active() ? w.nativeConsent?.receipt() : undefined;
     return {consent, attribution, ...(receipt ? {receipt} : {}), ...(clientId ? {clientId} : {})};
   };
+  // Server PageView: once per document, only with CURRENT marketing consent (also when it arrives
+  // after load). A network error/non-2xx allows one retry on a later sync; the backend still
+  // deduplicates durably by eventId, since a lost response can look like a failure.
+  const beacon = (snapshot: ReturnType<typeof payload>) => {
+    if (!pageViewEndpoint || !snapshot.consent.marketing || !pageViewId || beaconDone || beaconBusy || beaconAttempts >= 2 || !active()) return;
+    beaconBusy = true; beaconAttempts++;
+    let ok = false;
+    let request: Promise<Response>;
+    try {
+      request = w.fetch(pageViewEndpoint, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({eventId:pageViewId, page, tracking:snapshot}), credentials:'same-origin', keepalive:true, referrerPolicy:'no-referrer', redirect:'error'});
+    } catch (error) { request = Promise.reject(error); }
+    request.then(response => { ok = response.ok; }, () => { /* retried on a later sync */ }).finally(() => { beaconBusy = false; if (ok) beaconDone = true; });
+  };
   const sync = () => {
-    const {consent, attribution: fields} = payload();
+    const snapshot = payload(), {consent, attribution: fields} = snapshot;
     for (const form of w.document.querySelectorAll<HTMLFormElement>('form[data-landing-form]')) {
       // Every associated control (select, textarea, form="id", added later) counts as application-owned.
       const appOwns = (name: string) => [...form.elements].some(el => (el as HTMLInputElement).name === name && !('attribution' in (el as HTMLElement).dataset));
@@ -82,6 +101,7 @@ function trackingClient(w: TrackingWindow, config: ReturnType<typeof normalizeCo
       }
     }
     if (!config.enabled) return;
+    beacon(snapshot);
     // Consent Mode denial alone can still send cookieless pings after load.
     if (config.ga4Id) (w as unknown as Record<string, unknown>)[`ga-disable-${config.ga4Id}`] = !consent.analytics;
     if (config.mode === 'gtm') {
@@ -119,7 +139,8 @@ function trackingClient(w: TrackingWindow, config: ReturnType<typeof normalizeCo
       fbq('consent', 'grant');
       fbq('init', config.metaPixelId);
       fbq('set', 'autoConfig', false, config.metaPixelId);
-      fbq('track', 'PageView');
+      if (pageViewId) fbq('track', 'PageView', {}, {eventID: pageViewId});
+      else fbq('track', 'PageView');
       tag('https://connect.facebook.net/en_US/fbevents.js');
       metaLoaded = true;
     }
@@ -141,7 +162,7 @@ function trackingClient(w: TrackingWindow, config: ReturnType<typeof normalizeCo
     if (analytics && gaLoaded && server.serverGA4 !== true) google('event', 'generate_lead', {event_id: result.eventId, page_location: page, page_referrer: ''});
     if (marketing && metaLoaded) w.fbq?.('track', 'Lead', {}, {eventID: result.eventId});
   };
-  const tracker = {payload, confirm};
+  const tracker = {payload, confirm, pageViewId};
   if (config.enabled && config.mode === 'gtm' && config.gtmId && active()) gtmClients.set(w.document, tracker);
   sync();
   return tracker;

@@ -3,6 +3,11 @@
   var pixel = 'REPLACE_WITH_PIXEL_ID';
   var fbq = w.fbq;
   function granted() { return w.nativeConsent && w.nativeConsent.get().marketing === true; }
+  // Same id as the optional server PageView (pageViewEndpoint): Meta deduplicates Pixel + CAPI.
+  function pageViewId() {
+    var t = w.nativeTracking, id = t && t.pageViewId;
+    return typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id) ? id : '';
+  }
   if (fbq) {
     if (fbq.allTrackingPixel === pixel && fbq.allTrackingSync) fbq.allTrackingSync();
     return;
@@ -28,7 +33,9 @@
       initialized = true;
       fbq('set', 'autoConfig', false, pixel);
       fbq('init', pixel);
-      fbq('track', 'PageView');
+      var id = pageViewId();
+      if (id) fbq('track', 'PageView', {}, {eventID: id});
+      else fbq('track', 'PageView');
     };
     fbq.allTrackingSync();
   };
