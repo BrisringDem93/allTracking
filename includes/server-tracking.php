@@ -117,15 +117,18 @@ function fst_ajax_pageview_handler() {
     // STEP 2: Sanitizza e valida i dati ricevuti dal JavaScript
     $event_id = sanitize_text_field( $_POST['event_id'] ?? '' );     // ID univoco generato dal client
     $page_url = esc_url_raw( $_POST['page_url'] ?? '' );            // URL della pagina (es: https://sito.com/pagina)
-    $page_title = sanitize_text_field( $_POST['page_title'] ?? '' ); // Titolo della pagina (es: "Homepage - Il mio sito")
+    $page_title = fst_short_text( $_POST['page_title'] ?? '', 200 ); // Titolo della pagina (es: "Homepage - Il mio sito")
     $fbclid = sanitize_text_field( $_POST['fbclid'] ?? '' );         // Facebook Click ID se presente
-    
-    // STEP 3: Verifica che l'event_id sia presente (obbligatorio per evitare duplicazioni)
-    if ( ! $event_id ) {
+    // Secondo invio dello STESSO PageView dopo un consenso dato a pagina già caricata.
+    $is_retry = ! empty( $_POST['retry'] );
+
+    // STEP 3: Solo richieste dal sito stesso, con un event_id nel formato generato dal plugin
+    // (obbligatorio: è la chiave di deduplica con il Pixel).
+    if ( ! fst_same_origin_request() || ! fst_valid_event_id( $event_id ) ) {
         if ( WP_DEBUG ) {
-            error_log( '[FST] ❌ Event ID mancante' );
+            error_log( '[FST] ❌ PageView rifiutato: origine o event_id non validi' );
         }
-        wp_die( 'Event ID richiesto', 400 );
+        wp_send_json( array( 'error' => 'invalid_request' ), 400 );
     }
 
     // STEP 3: Costruisce l'oggetto evento nel formato standard per Facebook Conversions API
@@ -148,19 +151,24 @@ function fst_ajax_pageview_handler() {
     }
 
     // STEP 5: Invia l'evento al webhook n8n (se configurato nelle impostazioni)
-    fst_send_to_n8n( [ 'data' => [ $event ] ] );
-    
+    $relay = fst_send_to_n8n( [ 'data' => [ $event ] ] );
+
     // STEP 6: PageView server-side GA4 (MODALITÀ AVANZATA, OFF di default).
     // Il Google Tag invia già page_view dal browser: per evitare duplicazioni,
     // il page_view server-side parte solo se l'amministratore lo abilita
     // esplicitamente (ati_ga4_server_pageview) oltre al legacy ati_enable_ga4_server.
-    if ( get_option( 'ati_enable_ga4_server' ) === '1'
+    // Mai sul secondo invio: GA4 lo ha già ricevuto con la prima richiesta.
+    if ( ! $is_retry && get_option( 'ati_enable_ga4_server' ) === '1'
         && class_exists( 'ATI_GA4_Config' ) && ATI_GA4_Config::server_pageview_enabled() ) {
         fst_send_to_ga4( 'page_view', [ 'page_title' => $page_title ], $page_url );
     }
 
-    // STEP 7: Termina l'esecuzione AJAX con messaggio di conferma
-    wp_die( 'PageView tracciato: ' . $event_id );
+    // STEP 7: Risposta al browser. `retry` è vero SOLO se il relay non è partito per
+    // mancanza di consenso: il browser rimanda questo stesso PageView (stesso event_id)
+    // quando il visitatore accetta. In ogni altro caso (inviato, relay spento, errore)
+    // non si rimanda nulla, quindi verso n8n parte al massimo un PageView per pagina.
+    // Nessun dettaglio sul relay: la risposta è pubblica.
+    wp_send_json( array( 'event_id' => $event_id, 'retry' => 'no_consent' === $relay ) );
 }
 
 // ========================================
@@ -173,10 +181,8 @@ function fst_ajax_pageview_handler() {
  * Endpoint: /wp-json/fst/v1/event
  * Metodo: POST
  * 
- * Gestisce eventi come:
- * - ButtonClick (clic su pulsanti)
- * - FormStart (inizio compilazione form)
- * - FormSubmit (invio form)
+ * Eventi ammessi (fst_server_event_names()): ButtonClick, FormStart, Lead (form senza
+ * conferma server), deepInterest, deepPlus. Qualsiasi altro nome viene rifiutato.
  * 
  * Permette a JavaScript di inviare eventi personalizzati con maggiore flessibilità
  * rispetto agli endpoint AJAX (che sono limitati a PageView).
@@ -193,12 +199,12 @@ add_action( 'rest_api_init', function() {
  * Gestisce richieste REST API per eventi personalizzati
  * 
  * Parametri attesi nel body della richiesta POST:
- * - type: tipo evento (ButtonClick, FormStart, FormSubmit, etc.)
+ * - type: tipo evento (uno di fst_server_event_names())
  * - label: etichetta descrittiva dell'evento
  * - page: URL della pagina dove avviene l'evento
- * - eventID: ID univoco generato dal JavaScript (OBBLIGATORIO)
- * - email: email utente (solo per FormSubmit, verrà hashata)
- * - phone: telefono utente (solo per FormSubmit, verrà hashato)
+ * - eventID: ID generato dal JavaScript, formato evt_<ms>_<base36> (OBBLIGATORIO)
+ * - email: email utente (solo per Lead, verrà hashata)
+ * - phone: telefono utente (solo per Lead, verrà hashato)
  * 
  * @param WP_REST_Request $req Oggetto richiesta REST di WordPress
  * @return WP_REST_Response Risposta JSON con status e event_id
@@ -219,20 +225,25 @@ function fst_rest_event_handler( WP_REST_Request $req ) {
     
     // STEP 1: Estrae e sanitizza i parametri base della richiesta
     $type    = sanitize_text_field( $req->get_param( 'type' ) );  // Tipo evento (ButtonClick, FormStart, etc.)
-    $label   = sanitize_text_field( $req->get_param( 'label' ) ); // Etichetta descrittiva (es: "Download PDF")
+    $label   = fst_short_text( $req->get_param( 'label' ), 100 ); // Etichetta descrittiva (es: "Download PDF")
     $page    = esc_url_raw( $req->get_param( 'page' ) );          // URL pagina sorgente
     $fbclid  = sanitize_text_field( $req->get_param( 'fbclid' ) ?? '' ); // Facebook Click ID se presente
-    
-    // STEP 2: Verifica presenza obbligatoria dell'event_id (per deduplica)
-    // A differenza del vecchio sistema, NON generiamo più event_id lato server
-    $event_id = $req->get_param( 'eventID' );
-    if ( ! $event_id ) {
-        return rest_ensure_response( [
-            'status' => 'error',
-            'message' => 'eventID richiesto dal client'
-        ] );
+
+    // STEP 2: L'endpoint è pubblico per necessità (lo chiamano i visitatori anonimi), quindi
+    // si inoltra a n8n/Meta solo ciò che il plugin stesso genera: nomi evento della lista,
+    // event_id nel formato del plugin (chiave di deduplica, mai generato qui) e richieste
+    // provenienti dal sito. Un nonce non basterebbe: per i visitatori anonimi è uguale per
+    // tutti, si legge dall'HTML e scade nelle pagine in cache.
+    $event_id = sanitize_text_field( (string) $req->get_param( 'eventID' ) );
+    if ( ! in_array( $type, fst_server_event_names(), true ) ) {
+        return rest_ensure_response( [ 'status' => 'error', 'message' => 'Evento non ammesso' ] );
     }
-    $event_id = sanitize_text_field( $event_id );
+    if ( ! fst_valid_event_id( $event_id ) ) {
+        return rest_ensure_response( [ 'status' => 'error', 'message' => 'eventID non valido' ] );
+    }
+    if ( ! fst_same_origin_request() ) {
+        return rest_ensure_response( [ 'status' => 'error', 'message' => 'Origine non ammessa' ] );
+    }
 
     // STEP 3: Costruisce l'evento base nel formato Facebook Conversions API
     $event = [
@@ -250,18 +261,12 @@ function fst_rest_event_handler( WP_REST_Request $req ) {
         $event['custom_data']['fbclid'] = $fbclid;
     }
 
-    // STEP 4: Gestione speciale per FormSubmit - hasha dati sensibili
-    // Email e telefono vengono hashati per privacy ma rimangono tracciabili
-    if ( $type === 'FormSubmit' || $type === 'Lead' ) {
-        // Hash SHA256 dell'email (se fornita)
-        if ( $email = $req->get_param( 'email' ) ) {
-            $event['user_data']['em'] = hash( 'sha256', strtolower( trim( $email ) ) );
-        }
-        // Hash SHA256 del telefono (se fornito, solo numeri)
-        if ( $phone = $req->get_param( 'phone' ) ) {
-            $clean = preg_replace( '/\D+/', '', $phone ); // Rimuove tutto tranne i numeri
-            $event['user_data']['ph'] = hash( 'sha256', $clean );
-        }
+    // STEP 4: Lead - email e telefono viaggiano solo come hash SHA-256 (formato Meta).
+    if ( 'Lead' === $type ) {
+        $event['user_data'] = array_merge(
+            $event['user_data'],
+            fst_hashed_contact( (string) $req->get_param( 'email' ), (string) $req->get_param( 'phone' ) )
+        );
     }
 
     // STEP 6: Invia a n8n (webhook personalizzato)
@@ -271,7 +276,7 @@ function fst_rest_event_handler( WP_REST_Request $req ) {
     //
     // IMPORTANTE (server-side first): quando la nuova pipeline "eventi confermati"
     // è attiva, il submit generico NON deve più generare generate_lead. In quel caso
-    // Lead/FormSubmit vengono ESCLUSI da questo percorso legacy: il generate_lead
+    // Lead viene ESCLUSO da questo percorso legacy: il generate_lead
     // parte solo dopo la conferma reale del provider (ati_track_confirmed_event).
     if ( get_option( 'ati_enable_ga4_server' ) === '1' ) {
         // Mappa i nomi degli eventi ai nomi ufficiali GA4 (Measurement Protocol)
@@ -282,10 +287,10 @@ function fst_rest_event_handler( WP_REST_Request $req ) {
         ];
 
         // SERVER-SIDE FIRST: il submit DOM generico NON è una conversione confermata.
-        // Lead/FormSubmit non generano MAI generate_lead da questo percorso legacy.
+        // Lead non genera MAI generate_lead da questo percorso legacy.
         // Il generate_lead parte esclusivamente dalla pipeline "eventi confermati"
         // (ati_track_confirmed_event) dopo la conferma reale del provider.
-        $is_unconfirmed_lead = in_array( $type, [ 'Lead', 'FormSubmit' ], true );
+        $is_unconfirmed_lead = 'Lead' === $type;
 
         if ( ! $is_unconfirmed_lead ) {
             $ga4_event_name = isset( $ga4_name_map[ $type ] )
@@ -351,8 +356,8 @@ function fst_build_user_data( $fbclid = '' ) {
         // User Agent del browser (per device matching)
         'client_user_agent' => $_SERVER['HTTP_USER_AGENT'] ?? '',
         
-        // Indirizzo IP del visitatore (per geo matching)
-        'client_ip_address' => $_SERVER['REMOTE_ADDR'] ?? '',
+        // Indirizzo IP del visitatore (per geo matching), anche dietro CDN/proxy
+        'client_ip_address' => fst_client_ip(),
     ];
     
     // GESTIONE INTELLIGENTE DEL COOKIE _fbc
@@ -556,6 +561,135 @@ function fst_get_uid() {
     return $uid;
 }
 
+/**
+ * Nomi evento che il browser può chiedere di inoltrare a Meta via REST.
+ * PageView ha il suo endpoint AJAX; Lead dei form con conferma server parte dal server.
+ *
+ * @return string[]
+ * @since 0.16.0
+ */
+function fst_server_event_names() {
+    $names = apply_filters( 'fst_server_event_names', array( 'ButtonClick', 'FormStart', 'Lead', 'deepInterest', 'deepPlus' ) );
+    return is_array( $names ) ? array_values( array_filter( $names, 'is_string' ) ) : array();
+}
+
+/**
+ * event_id generato dal JavaScript del plugin: evt_<millisecondi>_<base36>.
+ *
+ * @param mixed $id Valore ricevuto.
+ * @return bool
+ * @since 0.16.0
+ */
+function fst_valid_event_id( $id ) {
+    return is_string( $id ) && 1 === preg_match( '/^evt_\d{10,16}_[a-z0-9]{1,32}$/D', $id );
+}
+
+/**
+ * La richiesta arriva da una pagina del sito stesso?
+ *
+ * Blocca gli invii fatti dal browser del visitatore mentre si trova su un ALTRO sito
+ * (che userebbe i suoi cookie di consenso e _fbp per iniettare eventi). Senza intestazioni
+ * di origine (browser vecchi, client non browser) la richiesta passa: questi controlli
+ * filtrano gli abusi via browser, non sostituiscono la lista dei nomi evento.
+ *
+ * @return bool
+ * @since 0.16.0
+ */
+function fst_same_origin_request() {
+    $site = isset( $_SERVER['HTTP_SEC_FETCH_SITE'] ) ? strtolower( trim( (string) $_SERVER['HTTP_SEC_FETCH_SITE'] ) ) : '';
+    if ( 'cross-site' === $site ) {
+        return false;
+    }
+    $origin = isset( $_SERVER['HTTP_ORIGIN'] ) ? trim( (string) $_SERVER['HTTP_ORIGIN'] ) : '';
+    if ( '' === $origin ) {
+        return true;
+    }
+    $host_of = function ( $url ) {
+        $parts = wp_parse_url( $url );
+        if ( ! is_array( $parts ) || empty( $parts['host'] ) ) {
+            return '';
+        }
+        return strtolower( $parts['host'] ) . ( isset( $parts['port'] ) ? ':' . (int) $parts['port'] : '' );
+    };
+    $allowed = array_filter( array(
+        isset( $_SERVER['HTTP_HOST'] ) ? strtolower( trim( (string) $_SERVER['HTTP_HOST'] ) ) : '',
+        $host_of( home_url( '/' ) ),
+        function_exists( 'site_url' ) ? $host_of( site_url( '/' ) ) : '',
+    ) );
+    return in_array( $host_of( $origin ), $allowed, true );
+}
+
+/**
+ * IP del visitatore per il matching Meta, anche dietro Cloudflare o un reverse proxy.
+ *
+ * Le intestazioni dei proxy hanno la precedenza su REMOTE_ADDR (che dietro un proxy è
+ * l'IP del proxy) solo se contengono un IP pubblico valido. Un client può falsificarle,
+ * ma altererebbe solo i propri eventi: nessun impatto su sicurezza o altri utenti.
+ * Personalizzabile con il filtro `fst_client_ip`.
+ *
+ * @return string
+ * @since 0.16.0
+ */
+function fst_client_ip() {
+    $public = FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE;
+    $ip     = '';
+    foreach ( array( 'HTTP_CF_CONNECTING_IP', 'HTTP_TRUE_CLIENT_IP', 'HTTP_X_REAL_IP', 'HTTP_X_FORWARDED_FOR' ) as $header ) {
+        if ( empty( $_SERVER[ $header ] ) ) {
+            continue;
+        }
+        foreach ( explode( ',', (string) $_SERVER[ $header ] ) as $candidate ) {
+            $candidate = trim( $candidate );
+            if ( false !== filter_var( $candidate, FILTER_VALIDATE_IP, $public ) ) {
+                $ip = $candidate;
+                break 2;
+            }
+        }
+    }
+    if ( '' === $ip ) {
+        $remote = isset( $_SERVER['REMOTE_ADDR'] ) ? trim( (string) $_SERVER['REMOTE_ADDR'] ) : '';
+        $ip     = false !== filter_var( $remote, FILTER_VALIDATE_IP ) ? $remote : '';
+    }
+    return (string) apply_filters( 'fst_client_ip', $ip );
+}
+
+/**
+ * Testo breve ripulito (etichette, titoli) con limite di lunghezza.
+ *
+ * @param mixed $value Valore.
+ * @param int   $max   Caratteri massimi.
+ * @return string
+ * @since 0.16.0
+ */
+function fst_short_text( $value, $max ) {
+    $text = sanitize_text_field( is_scalar( $value ) ? (string) $value : '' );
+    return function_exists( 'mb_substr' ) ? mb_substr( $text, 0, $max ) : substr( $text, 0, $max );
+}
+
+/**
+ * Email e telefono nel formato richiesto da Meta: SHA-256 dei valori normalizzati.
+ *
+ * Email: minuscole e senza spazi, solo se valida. Telefono: solo cifre, senza il
+ * prefisso internazionale "00" (Meta vuole il prefisso del paese senza zeri iniziali),
+ * da 6 a 15 cifre. I valori in chiaro non lasciano mai questa funzione.
+ *
+ * @param string $email Email in chiaro.
+ * @param string $phone Telefono in chiaro.
+ * @return array{em?:string,ph?:string}
+ * @since 0.16.0
+ */
+function fst_hashed_contact( $email, $phone ) {
+    $out   = array();
+    $email = strtolower( trim( (string) $email ) );
+    if ( '' !== $email && false !== filter_var( $email, FILTER_VALIDATE_EMAIL ) ) {
+        $out['em'] = hash( 'sha256', $email );
+    }
+    $digits = preg_replace( '/^00/', '', preg_replace( '/\D+/', '', (string) $phone ) );
+    if ( strlen( $digits ) >= 6 && strlen( $digits ) <= 15 ) {
+        $out['ph'] = hash( 'sha256', $digits );
+    }
+    return $out;
+}
+
 // ========================================
 // SEZIONE 4: FUNZIONI DI INVIO DATI
 // ========================================
@@ -587,25 +721,29 @@ function fst_meta_test_code( $value ) {
  * - ati_meta_capi_token: Access token Meta CAPI incluso nel payload (opzionale)
  *
  * @param array $payload Dati evento formattati per Facebook API
- * @return void
+ * @return string Esito: off (endpoint assente), no_consent, invalid_test_code,
+ *                transport_error, http_error, meta_error, relay_ack_only, meta_receipt, meta_zero.
  * @since 1.1
  */
 function fst_send_to_n8n( array $payload ) {
     // STEP 1: Verifica che l'endpoint n8n sia configurato
     $endpoint = trim( get_option( 'ati_server_endpoint', '' ) );
-    if ( ! $endpoint || ! ati_has_marketing_consent() ) {
-        return;
+    if ( ! $endpoint ) {
+        return 'off';
+    }
+    if ( ! ati_has_marketing_consent() ) {
+        return 'no_consent';
     }
 
     $test = '1' === get_option( 'ati_meta_test_mode' );
     $event = $payload['data'][0]['event_name'] ?? '';
-    // Mai registrare nomi evento arbitrari inviati dal browser.
-    $event = in_array( $event, [ 'PageView', 'Lead', 'FormSubmit', 'FormStart', 'ButtonClick' ], true ) ? $event : 'custom';
+    // Mai registrare nomi evento arbitrari: solo quelli che il plugin genera.
+    $event = in_array( $event, array_merge( [ 'PageView' ], fst_server_event_names() ), true ) ? $event : 'custom';
     if ( $test ) {
         $test_code = fst_meta_test_code( get_option( 'ati_meta_test_event_code', '' ) );
         if ( '' === $test_code ) {
             fst_log_meta_relay( $event, $test, 'invalid_test_code' );
-            return; // Non ripiegare su un invio di produzione.
+            return 'invalid_test_code'; // Non ripiegare su un invio di produzione.
         }
         $payload['test_event_code'] = $test_code;
     }
@@ -648,7 +786,7 @@ function fst_send_to_n8n( array $payload ) {
     
     if ( is_wp_error( $response ) ) {
         fst_log_meta_relay( $event, $test, 'transport_error' );
-        return;
+        return 'transport_error';
     }
     $http = (int) wp_remote_retrieve_response_code( $response );
     $body = json_decode( wp_remote_retrieve_body( $response ), true );
@@ -663,6 +801,7 @@ function fst_send_to_n8n( array $payload ) {
         $status = $count > 0 ? 'meta_receipt' : 'meta_zero';
     }
     fst_log_meta_relay( $event, $test, $status, $http, is_int( $count ) && $count >= 0 ? $count : null );
+    return $status;
 }
 
 function fst_log_meta_relay( $event, $test, $status, $http = 0, $count = null ) {
