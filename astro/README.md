@@ -1,9 +1,11 @@
 # allTracking per Astro
 
 Integrazione ESM `@alltracking/astro`, separata dal [plugin WordPress](../README.txt).
-Include il runtime browser estratto dal sito: consenso nativo con ricevute, adapter Cookiebot/iubenda, GA4/Meta oppure GTM, attribuzione in memoria e conversioni **confermate dal backend**. Nessuna dipendenza runtime aggiuntiva oltre al peer Astro. Sanity non è richiesto.
+Include il runtime browser estratto dal sito: consenso nativo con ricevute, adapter Cookiebot/iubenda, GA4/Meta oppure GTM, attribuzione in memoria e conversioni confermate. Nessuna dipendenza runtime aggiuntiva oltre al peer Astro. Sanity non è richiesto.
 
-**Non comprende un backend HTTP/database, la verifica delle ricevute, un CRM, l'invio server-side GA4, Clarity, tracker GHL o testi legali del sito originale.** Per Meta include gli helper server [`@alltracking/astro/server`](#eventi-meta-server-side-alltrackingastroserver) (evento CAPI + invio al relay n8n o alla Graph API, stesso formato del plugin WordPress), ma la route che li chiama resta del progetto. Il backend del progetto deve implementare il contratto sotto. Senza backend/policy validi il consenso opzionale resta negato. Non sostituire la verifica delle ricevute con un endpoint che si limita a ripetere il JSON ricevuto.
+**Dalla 0.4.0 funziona appena installato, come il plugin WordPress.** Con l'opzione `tracking` ([modalità integrata](#modalità-integrata-consigliata-nessun-backend-da-scrivere)) il pacchetto crea da solo le rotte di configurazione, policy, consenso ed eventi. Invia a n8n (o direttamente a Meta) gli stessi eventi server di WordPress: PageView, ButtonClick, FormStart, Lead, deepInterest, deepPlus. Serve solo un adapter Astro (Node, Vercel, Netlify, Cloudflare). Chi ha già un backend proprio può continuare a usare il [contratto originale](#backend-richiesto-modalità-backend-proprio).
+
+Non comprende un CRM, l'invio server-side GA4, Clarity, tracker GHL o testi legali del sito originale.
 
 ## Installazione locale
 
@@ -19,12 +21,117 @@ npm pack --ignore-scripts
 Nel **progetto Astro destinatario**, installare il tarball prodotto:
 
 ```sh
-npm install /percorso/allTracking/astro/alltracking-astro-0.3.0.tgz
+npm install /percorso/allTracking/astro/alltracking-astro-0.4.0.tgz
 ```
 
 Richiede Astro `^7.2.0`; la fixture verifica **Astro 7.2.0**, Node 22.22.1 e npm 10.9.4. Il pacchetto dichiara Node >=22.18.0: rispettare anche i requisiti della versione Astro scelta (versioni più recenti possono richiedere Node più recente). Non installare la radice Git come dipendenza npm: quella contiene WordPress.
 
-`astro.config.mjs`:
+## Modalità integrata (consigliata): nessun backend da scrivere
+
+1. Aggiungere un adapter, se il sito non ne ha già uno: `npx astro add node` (oppure `vercel`, `netlify`, `cloudflare`). Le pagine restano statiche: solo due rotte del pacchetto girano sul server.
+2. `astro.config.mjs`:
+
+```js
+import {defineConfig} from 'astro/config';
+import node from '@astrojs/node';
+import allTracking from '@alltracking/astro';
+
+export default defineConfig({
+  site: 'https://www.example.com',
+  adapter: node({mode: 'standalone'}),
+  integrations: [allTracking({
+    tracking: {mode: 'direct', metaPixelId: '123456789012345', ga4Id: 'G-XXXXXXXXXX'},
+    // Come "Endpoint server" nel plugin WordPress (esempio n8n):
+    server: {endpoint: 'https://n8n.example.com/webhook/meta'},
+    // policy: {version: '2026-11'},  // facoltativa: cambiandola si richiede di nuovo il consenso
+  })],
+});
+```
+
+3. Nel layout:
+   - `<TrackingHead options={...} />` come primo elemento di `<head>`, con le stesse opzioni (consigliato);
+   - `<ConsentPanel />` nel `<body>` (vedi [Pannello consenso](#pannello-consenso)).
+
+Fine.
+
+Un sito solo statico, senza adapter, non può ricevere eventi sul server. In quel caso la build si ferma con l'indicazione `npx astro add node`, invece di pubblicare un sito che non traccia.
+
+**`tracking`**
+- `mode`: `'direct'` (serve `ga4Id` e/o `metaPixelId`) oppure `'gtm'` (serve `gtmId`). In GTM `metaPixelId` resta il `pixel_id` predefinito per il server.
+- `cmp`, facoltativo: `bridge` (banner integrato, predefinito), `cookiebot` oppure `iubenda`.
+- `attribution` e `formEvents`, facoltativi: predefiniti `true`.
+- Un ID scritto male ferma la build, invece di spegnere il tracking in silenzio.
+
+**`server`**: dove inviare gli eventi Meta.
+- Ogni valore si può dare anche come variabile d'ambiente, che **vince** sull'opzione (utile per lo staging).
+- I segreti esistono **solo** come variabili d'ambiente, così non finiscono nel repository.
+
+| Opzione `server` | Variabile d'ambiente | Significato |
+|---|---|---|
+| `endpoint` | `ALLTRACKING_META_ENDPOINT` | Webhook n8n (https). Con `direct: true` l'URL Graph API `https://graph.facebook.com/<versione>/<pixel>/events`. Assente = nessun evento server. |
+| `pixelId` | `ALLTRACKING_META_PIXEL_ID` | `pixel_id` inviato a n8n (predefinito: `tracking.metaPixelId`) |
+| `testEventCode` | `ALLTRACKING_META_TEST_EVENT_CODE` | Codice Test Events; mai in produzione |
+| `direct` | `ALLTRACKING_META_DIRECT=1` | Invio diretto a Meta senza n8n |
+| `authHeader` | `ALLTRACKING_META_AUTH_HEADER` | Nome dell'header di autenticazione verso n8n (es. `X-API-Key`) |
+| `consentLogEndpoint` | `ALLTRACKING_CONSENT_LOG_ENDPOINT` | Webhook https che conserva ogni ricevuta di consenso |
+| — | `ALLTRACKING_META_AUTH_VALUE` | **Segreto**: valore dell'header di autenticazione |
+| — | `ALLTRACKING_META_ACCESS_TOKEN` | **Segreto**: token CAPI, se n8n lo aspetta nel corpo |
+
+Il corpo inviato è **la stessa busta del plugin WordPress**: `{data:[evento], pixel_id?, access_token?, test_event_code?}`. Lo stesso workflow n8n serve quindi entrambi.
+
+### Rotte create
+
+| Rotta (sotto `base`) | Tipo | Funzione |
+|---|---|---|
+| `/_alltracking/config.json` | file statico | Configurazione pubblica (`tracking`) |
+| `/_alltracking/policy.json` | file statico | Versione e testi della policy |
+| `/_alltracking/consent` | server | Valida e registra la ricevuta di consenso |
+| `/_alltracking/event` | server | Riceve gli eventi del browser e li inoltra a n8n/Meta |
+
+Le rotte server accettano solo richieste POST in JSON provenienti dal sito stesso:
+- `Origin` deve coincidere con l'host, con `X-Forwarded-Host` o con `site`;
+- `Sec-Fetch-Site: cross-site` viene rifiutato;
+- il corpo ha un limite di dimensione.
+
+L'endpoint non compare mai nelle pagine né nei file statici.
+
+### Eventi inviati (come WordPress)
+
+| Evento | Quando | `label` |
+|---|---|---|
+| `PageView` | Una volta per pagina, appena c'è il consenso marketing (anche se arriva dopo il caricamento) | — |
+| `ButtonClick` | Clic su bottone o link (non i bottoni che inviano un form) | id o testo, max 80 caratteri |
+| `FormStart` | Primo campo toccato di un form | id o `name` del form |
+| `Lead` | Invio di un form; email e telefono vanno solo al proprio server, che li cifra (SHA-256) | id o `name` del form |
+| `deepInterest` | Pagina scorsa al 60% e 90 secondi di permanenza | `scroll60_time90s` |
+| `deepPlus` | `deepInterest` più un form iniziato | `deepInterest_formStart` |
+
+- Ogni evento ha **un solo id**, condiviso da Pixel e server, così Meta deduplica. Il server scarta anche gli id già inviati.
+- Senza consenso marketing non parte nulla. Il server rifiuta anche gli eventi senza una ricevuta della policy corrente.
+- Esclusi: banner e pannelli del pacchetto, elementi con `data-alltracking-ignore`, form di ricerca e form con `method="dialog"`.
+- Form la cui applicazione conferma il Lead da sola: aggiungere `data-lead="confirm"` e chiamare `window.nativeTracking.confirm(...)` (vedi [Moduli e conversioni confermate](#moduli-e-conversioni-confermate)). Il Lead parte allora con l'id confermato, una volta sola.
+- `formEvents: false` spegne il Lead automatico.
+- **GTM**: per ogni evento il `dataLayer` riceve `{event:'fst_meta_event', fst_event_name, fst_event_id}`, con gli stessi nomi di WordPress. Il template [`gtm/meta-pageview.html`](gtm/meta-pageview.html) passa già tutti gli eventi al Pixel: non aggiungere un altro tag Meta su `fst_meta_event`.
+
+### Consenso senza database
+
+La rotta del consenso scrive ogni ricevuta nel log del server: `[alltracking] consent {...}`. Contiene solo id casuali, scelte, versione e data.
+
+I log dell'hosting non durano per sempre. Per conservare nel tempo la prova del consenso, impostare `consentLogEndpoint` (per esempio un workflow n8n che scrive su un foglio o su un database). Con il webhook impostato, la ricevuta viene confermata **solo dopo** che il webhook ha risposto 2xx.
+
+Il server invia un evento solo se il browser dichiara il consenso marketing e una ricevuta della policy corrente. È lo stesso livello di fiducia del plugin WordPress, che legge il cookie di consenso impostato dal browser.
+
+### Cloudflare (Workers)
+
+Con `@astrojs/cloudflare` le pagine e i due file JSON diventano asset statici; le rotte `consent` ed `event` girano nel Worker.
+- **Variabili**: nel pannello Cloudflare (Settings → Variables and Secrets) oppure con `npx wrangler secret put ALLTRACKING_META_ACCESS_TOKEN`.
+- **In locale**, con `astro preview`: il file `.dev.vars` va accanto a `dist/server/wrangler.json`.
+- **IP del visitatore**: arriva da `CF-Connecting-IP`.
+- **Log del consenso**: finiscono nei log del Worker, che durano poco. Qui `consentLogEndpoint` è di fatto necessario.
+
+## Modalità backend proprio (avanzata)
+
+Senza l'opzione `tracking` il pacchetto si comporta come fino alla 0.3: il progetto implementa le proprie rotte (contratto sotto). `astro.config.mjs`:
 
 ```js
 import {defineConfig} from 'astro/config';
@@ -147,7 +254,9 @@ Non assegnare `window.allTrackingConsent`: è un getter protetto. In TypeScript,
 
 Con guard OFF il runtime non intercetta cookie/storage né cancella cookie. Con guard attivato intercetta soltanto `document.cookie` e applica pulizia limitata alle regole; non può annullare richieste già partite. Revoca: attribution/hidden rimossi, Consent Mode aggiornato, `ga-disable-*` attivato, Meta `consent/revoke`. Contenitore GTM e tag esterni devono rispettarla, anche evitando ping cookieless.
 
-## Backend richiesto
+## Backend richiesto (modalità backend proprio)
+
+Solo senza l'opzione `tracking`. Con `eventEndpoint` (facoltativo) il proprio backend riceve gli stessi eventi della modalità integrata, con lo stesso corpo: `{name, eventId, page, label?, email?, phone?, tracking}`.
 
 Si può usare Astro SSR con un adapter, un Worker/reverse proxy o un backend esistente. Un sito solo statico deve fornire separatamente l'endpoint POST delle ricevute; `astro preview` da solo non lo implementa. Nessuna route viene creata automaticamente. Le richieste usano `credentials:'same-origin'`, `redirect:'error'`, `referrerPolicy:'no-referrer'`, timeout 4 secondi e, per i GET, `cache:'no-store'`. Il backend deve usare risposte JSON, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, senza CORS pubblico né redirect.
 
@@ -289,7 +398,7 @@ import {metaServerEvent, sendMetaEvents} from '@alltracking/astro/server';
 
 // Lead confermato: stesso eventId restituito al browser in {ok, confirmed, eventId}.
 const event = await metaServerEvent({
-  name: 'Lead',                       // 'Lead' | 'PageView'
+  name: 'Lead',                       // PageView, Lead, ButtonClick, FormStart, deepInterest, deepPlus
   eventId,                            // UUID v4 condiviso con il Pixel
   url: pageUrl,                       // inviati solo origin + pathname
   consent: verifiedConsent,           // dalla ricevuta verificata; serve marketing === true
@@ -306,11 +415,17 @@ const result = await sendMetaEvents(event ? [event] : [], {
 });
 ```
 
-`metaServerEvent` restituisce `null` (nessun invio) senza marketing, con nome diverso da `PageView`/`Lead`, `eventId` non UUID v4 o URL non http(s). Evento prodotto: `event_name`, `event_time` (secondi; `time` accetta secondi o millisecondi), `event_source_url`, `action_source:'website'`, `event_id`, `user_data` con i soli campi validi.
+`metaServerEvent` restituisce `null` (nessun invio) senza consenso marketing, con un nome fuori dai sei di WordPress, con un `eventId` che non è un UUID v4 o con un URL non http(s). L'evento prodotto contiene:
+- `event_name`;
+- `event_time` in secondi (`time` accetta secondi o millisecondi);
+- `event_source_url` e `action_source:'website'`;
+- `event_id`;
+- `user_data`, con i soli campi validi;
+- `custom_data`, se si passa `customData` (es. `{label}`): oggetto piatto, chiavi `[a-z_]`, testi max 200 caratteri.
 
 `sendMetaEvents` invia **la stessa busta del plugin WordPress**: `{data:[…], pixel_id?, access_token?, test_event_code?}`. Un solo workflow n8n può quindi servire WordPress e Astro. Con `direct:true` e `endpoint` = URL completo Graph API (`https://graph.facebook.com/<versione>/<pixel>/events`) la busta perde `pixel_id`. Un `testEventCode` non vuoto ma invalido (ammessi `A-Z a-z 0-9 _ -`, max 64) non invia nulla: mai ripiego sulla produzione. Esiti, identici al log relay WordPress: `meta_receipt` / `meta_zero` (`events_received` >0 / 0), `relay_ack_only` (2xx senza conteggio, per esempio n8n che risponde prima di Meta), `http_error`, `meta_error` (`error` nel JSON), `transport_error` (rete o timeout, default 5 s), più `skipped` (nessun evento valido) e `invalid_config` (endpoint non https o `pixelId` non numerico). Redirect non seguiti, così token e dati non finiscono su un altro host.
 
-**Nel workflow n8n accettare solo i nomi noti**: da Astro `PageView` e `Lead`; WordPress invia anche `ButtonClick`, `FormStart`, `deepInterest`, `deepPlus`. Scartare qualsiasi altro `event_name`.
+**Nel workflow n8n accettare solo i nomi noti**: `PageView`, `Lead`, `ButtonClick`, `FormStart`, `deepInterest`, `deepPlus`, gli stessi per WordPress e Astro. Scartare qualsiasi altro `event_name`.
 
 Deduplica: PageView server ↔ Pixel con `pageViewId`; Lead server ↔ Pixel con l'`eventId` confermato. Mantenere comunque un registro durevole degli `eventId` già inviati (retry del browser, retry applicativi).
 

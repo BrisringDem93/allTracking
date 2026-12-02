@@ -134,3 +134,12 @@ test('sendMetaEvents classifies replies exactly like the WordPress relay log', a
   });
   assert.deepEqual(await sendMetaEvents([event], {...options, timeoutMs:20, fetch:hang}), {status:'transport_error'});
 });
+
+test('metaServerEvent accepts the WordPress event names and a sanitized flat custom_data', async () => {
+  assert.deepEqual([...server.META_EVENT_NAMES], ['PageView', 'Lead', 'ButtonClick', 'FormStart', 'deepInterest', 'deepPlus']);
+  for (const name of server.META_EVENT_NAMES) assert.equal((await metaServerEvent({...base, name})).event_name, name);
+  const event = await metaServerEvent({...base, name:'ButtonClick', customData:{label:'  Scarica\n la guida  ', long:'x'.repeat(300), score:3, ok:true, Bad:'x', 'bad-key':'x', nested:{a:1}, nan:Number.NaN, empty:'   '}});
+  assert.deepEqual(event.custom_data, {label:'Scarica la guida', long:'x'.repeat(200), score:3, ok:true});
+  assert.equal(Object.hasOwn(await metaServerEvent({...base, customData:{Bad:'x'}}), 'custom_data'), false);
+  assert.equal(Object.hasOwn(await metaServerEvent({...base, customData:'label'}), 'custom_data'), false);
+});

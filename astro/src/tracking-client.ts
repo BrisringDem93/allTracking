@@ -16,17 +16,30 @@ declare global {
 const gtmClients = new WeakMap<Document, ReturnType<typeof trackingClient>>();
 
 /** Nessun consenso viene salvato qui: la CMP resta l'unica fonte. */
-export function createTracking(w: TrackingWindow, value: unknown, active: () => boolean = () => true, options: {pageViewEndpoint?: string} = {}) {
+export function createTracking(w: TrackingWindow, value: unknown, active: () => boolean = () => true, options: {pageViewEndpoint?: string; eventEndpoint?: string} = {}) {
   const config = normalizeConfig(value);
   const pageViewEndpoint = options.pageViewEndpoint === undefined ? '' : normalizeOptions({pageViewEndpoint: options.pageViewEndpoint}).pageViewEndpoint ?? '';
+  const eventEndpoint = options.eventEndpoint === undefined ? '' : normalizeOptions({eventEndpoint: options.eventEndpoint}).eventEndpoint ?? '';
   if (config.enabled && config.mode === 'gtm' && config.gtmId) {
     const current = gtmClients.get(w.document);
     if (current) return current;
   }
-  return trackingClient(w, config, active, pageViewEndpoint);
+  return trackingClient(w, config, active, pageViewEndpoint, eventEndpoint);
 }
 
-function trackingClient(w: TrackingWindow, config: ReturnType<typeof normalizeConfig>, active: () => boolean, pageViewEndpoint: string) {
+// Our own UI and forms that are never a visitor interaction worth an event.
+const IGNORED = '[data-consent-ui],[data-alltracking-debug],[data-tracking-settings],[data-alltracking-ignore]';
+const isSearch = (form: HTMLFormElement) => form.getAttribute('role') === 'search' || !!form.querySelector('input[type="search"]');
+const formLabel = (form: HTMLFormElement) => (form.id || form.getAttribute('name') || 'form').slice(0, 80);
+const fieldValue = (form: HTMLFormElement, selector: string) => {
+  for (const field of form.querySelectorAll<HTMLInputElement>(selector)) {
+    const value = typeof field.value === 'string' ? field.value.trim() : '';
+    if (value) return value.slice(0, 254);
+  }
+  return '';
+};
+
+function trackingClient(w: TrackingWindow, config: ReturnType<typeof normalizeConfig>, active: () => boolean, pageViewEndpoint: string, eventEndpoint: string) {
   w.nativeConsent?.useCMP(config.cmp,config.ga4Id);
   let attribution: Record<string, string> = {};
   let gaLoaded = false, metaLoaded = false;
@@ -69,15 +82,46 @@ function trackingClient(w: TrackingWindow, config: ReturnType<typeof normalizeCo
   // Server PageView: once per document, only with CURRENT marketing consent (also when it arrives
   // after load). A network error/non-2xx allows one retry on a later sync; the backend still
   // deduplicates durably by eventId, since a lost response can look like a failure.
+  const post = (endpoint: string, body: Record<string, unknown>): Promise<Response> => {
+    try {
+      return w.fetch(endpoint, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body), credentials:'same-origin', keepalive:true, referrerPolicy:'no-referrer', redirect:'error'});
+    } catch (error) { return Promise.reject(error); }
+  };
+  // The event endpoint (built-in mode) receives the PageView too, tagged with its name.
+  const beaconEndpoint = eventEndpoint || pageViewEndpoint;
   const beacon = (snapshot: ReturnType<typeof payload>) => {
-    if (!pageViewEndpoint || !snapshot.consent.marketing || !pageViewId || beaconDone || beaconBusy || beaconAttempts >= 2 || !active()) return;
+    if (!beaconEndpoint || !snapshot.consent.marketing || !pageViewId || beaconDone || beaconBusy || beaconAttempts >= 2 || !active()) return;
     beaconBusy = true; beaconAttempts++;
     let ok = false;
-    let request: Promise<Response>;
-    try {
-      request = w.fetch(pageViewEndpoint, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({eventId:pageViewId, page, tracking:snapshot}), credentials:'same-origin', keepalive:true, referrerPolicy:'no-referrer', redirect:'error'});
-    } catch (error) { request = Promise.reject(error); }
-    request.then(response => { ok = response.ok; }, () => { /* retried on a later sync */ }).finally(() => { beaconBusy = false; if (ok) beaconDone = true; });
+    post(beaconEndpoint, {...(eventEndpoint ? {name:'PageView'} : {}), eventId:pageViewId, page, tracking:snapshot})
+      .then(response => { ok = response.ok; }, () => { /* retried on a later sync */ }).finally(() => { beaconBusy = false; if (ok) beaconDone = true; });
+  };
+  /**
+   * Meta event with one id shared by Pixel and server (WordPress parity): browser Pixel (direct mode, or the
+   * allTracking GTM Pixel template), dataLayer `fst_meta_event` in GTM mode, and the server event endpoint.
+   * Only with CURRENT marketing consent; nothing is queued for later.
+   */
+  const metaEvent = (name: string, details: {eventId?: string; label?: string; email?: string; phone?: string} = {}): boolean => {
+    if (!config.enabled || !eventEndpoint || !active()) return false;
+    const snapshot = payload();
+    if (!snapshot.consent.marketing) return false;
+    let eventId = details.eventId ?? '';
+    if (!eventId) { try { eventId = w.crypto.randomUUID(); } catch { return false; } }
+    if (!UUID.test(eventId)) return false;
+    const label = (details.label ?? '').slice(0, 100);
+    const params = label ? {label} : {};
+    if (config.mode === 'gtm') {
+      if (lastGTM) w.dataLayer?.push({event:'fst_meta_event', fst_event_name:name, fst_event_id:eventId});
+      const fbq = w.fbq as (TrackingWindow['fbq'] & {allTrackingReady?: boolean}) | undefined;
+      if (fbq?.allTrackingReady === true) fbq(name === 'Lead' ? 'track' : 'trackCustom', name, params, {eventID: eventId});
+    } else if (metaLoaded) w.fbq?.(name === 'Lead' ? 'track' : 'trackCustom', name, params, {eventID: eventId});
+    const body: Record<string, unknown> = {name, eventId, page, ...(label ? {label} : {}), tracking: snapshot};
+    if (name === 'Lead') {
+      if (details.email) body.email = details.email;
+      if (details.phone) body.phone = details.phone;
+    }
+    post(eventEndpoint, body).catch(() => { /* best effort, like the Pixel */ });
+    return true;
   };
   const sync = () => {
     const snapshot = payload(), {consent, attribution: fields} = snapshot;
@@ -145,8 +189,65 @@ function trackingClient(w: TrackingWindow, config: ReturnType<typeof normalizeCo
       metaLoaded = true;
     }
   };
-  for (const event of ['alltracking:consent', 'CookiebotOnConsentReady', 'CookiebotOnAccept', 'CookiebotOnDecline', 'iubenda:consent']) w.addEventListener(event, sync);
+  const consentEvents = ['alltracking:consent', 'CookiebotOnConsentReady', 'CookiebotOnAccept', 'CookiebotOnDecline', 'iubenda:consent'];
+  for (const event of consentEvents) w.addEventListener(event, sync);
   w.document.addEventListener('submit', sync, true);
+  if (config.enabled && eventEndpoint) {
+    // Same interactions as the WordPress plugin, with the same names and labels.
+    const ignored = (element: Element) => !!element.closest(IGNORED);
+    const notLead = (form: HTMLFormElement) => ignored(form) || isSearch(form) || form.getAttribute('method')?.toLowerCase() === 'dialog';
+    w.document.addEventListener('click', event => {
+      const control = (event.target as Element | null)?.closest?.('button, a[href], [role="button"], input[type="button"]') as HTMLButtonElement | null;
+      if (!control || ignored(control)) return;
+      if (control.form && control.type === 'submit') return; // The submit is tracked as Lead.
+      const text = (control.textContent || control.value || '').replace(/\s+/g, ' ').trim();
+      metaEvent('ButtonClick', {label: (control.id || text || 'button').slice(0, 80)});
+    });
+    // deepInterest: 60% scrolled and 90 s on the page. deepPlus: deepInterest plus a started form.
+    let formStarted = false, scrolled = false, timed = false, deepInterest = false, deepPlus = false;
+    const tryDeepPlus = () => {
+      if (!deepPlus && deepInterest && formStarted) deepPlus = metaEvent('deepPlus', {label:'deepInterest_formStart'});
+    };
+    const tryDeepInterest = () => {
+      if (!deepInterest && scrolled && timed) deepInterest = metaEvent('deepInterest', {label:'scroll60_time90s'});
+      tryDeepPlus();
+    };
+    // A milestone reached before consent is sent as soon as consent arrives.
+    for (const event of consentEvents) w.addEventListener(event, tryDeepInterest);
+    const started = new WeakSet<HTMLFormElement>();
+    w.document.addEventListener('focusin', event => {
+      const form = (event.target as Element | null)?.closest?.('form') as HTMLFormElement | null;
+      if (!form || started.has(form) || notLead(form)) return;
+      formStarted = true;
+      if (metaEvent('FormStart', {label: formLabel(form)})) started.add(form);
+      tryDeepPlus();
+    });
+    const checkScroll = () => {
+      const max = w.document.documentElement.scrollHeight - w.innerHeight;
+      if (scrolled || !(max <= 0 || w.scrollY / max >= 0.6)) return;
+      scrolled = true;
+      w.removeEventListener('scroll', checkScroll);
+      tryDeepInterest();
+    };
+    w.addEventListener('scroll', checkScroll, {passive: true});
+    checkScroll();
+    w.setTimeout(() => { timed = true; tryDeepInterest(); }, 90000);
+    // Lead at submit for every form, except forms whose application confirms the Lead itself
+    // (data-lead="confirm" + tracker.confirm()) and search/dialog/consent forms.
+    const lastLead = new WeakMap<HTMLFormElement, number>();
+    w.document.addEventListener('submit', event => {
+      const form = event.target as HTMLFormElement | null;
+      if (!form || form.tagName !== 'FORM' || !config.formEvents || notLead(form) || form.dataset.lead === 'confirm') return;
+      const now = Date.now();
+      if (now - (lastLead.get(form) ?? 0) < 4000) return; // Double submit.
+      const sent = metaEvent('Lead', {
+        label: formLabel(form),
+        email: fieldValue(form, 'input[type="email"], input[name*="mail" i]'),
+        phone: fieldValue(form, 'input[type="tel"], input[name*="phone" i], input[name*="telefono" i], input[name*="cellulare" i], input[name*="mobile" i], input[name*="whatsapp" i]'),
+      });
+      if (sent) lastLead.set(form, now);
+    });
+  }
   const seen = new Set<string>();
   const confirm = (value: unknown, submittedConsent: unknown) => {
     const result = record(value), server = record(result.tracking);
@@ -155,12 +256,14 @@ function trackingClient(w: TrackingWindow, config: ReturnType<typeof normalizeCo
     sync();
     const current = payload().consent, submitted = normalizeConsent(submittedConsent);
     const analytics = current.analytics && submitted.analytics, marketing = current.marketing && submitted.marketing;
+    // Event endpoint: Pixel + server Lead with the confirmed id, unless the application's backend already sent it.
+    const serverLead = marketing && !!eventEndpoint && server.serverMeta !== true && metaEvent('Lead', {eventId: result.eventId, label: 'confirmed'});
     if (config.mode === 'gtm') {
       if (analytics && marketing) w.dataLayer?.push({event: 'generate_lead', event_id: result.eventId});
       return;
     }
     if (analytics && gaLoaded && server.serverGA4 !== true) google('event', 'generate_lead', {event_id: result.eventId, page_location: page, page_referrer: ''});
-    if (marketing && metaLoaded) w.fbq?.('track', 'Lead', {}, {eventID: result.eventId});
+    if (marketing && metaLoaded && !serverLead) w.fbq?.('track', 'Lead', {}, {eventID: result.eventId});
   };
   const tracker = {payload, confirm, pageViewId};
   if (config.enabled && config.mode === 'gtm' && config.gtmId && active()) gtmClients.set(w.document, tracker);
