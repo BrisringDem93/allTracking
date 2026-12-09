@@ -6,8 +6,9 @@
  */
 import {normalizeConsent, sanitizeAttribution, UUID} from './tracking.ts';
 
-export type MetaEventName = 'PageView' | 'Lead';
-export const META_EVENT_NAMES: readonly MetaEventName[] = ['PageView', 'Lead'];
+/** Same event names as the WordPress plugin, so one n8n workflow serves both. */
+export type MetaEventName = 'PageView' | 'Lead' | 'ButtonClick' | 'FormStart' | 'deepInterest' | 'deepPlus';
+export const META_EVENT_NAMES: readonly MetaEventName[] = ['PageView', 'Lead', 'ButtonClick', 'FormStart', 'deepInterest', 'deepPlus'];
 
 export interface MetaServerEventInput {
   name: MetaEventName;
@@ -25,6 +26,8 @@ export interface MetaServerEventInput {
   attribution?: unknown;
   email?: string;
   phone?: string;
+  /** Flat `custom_data` (e.g. `{label}`): keys `[a-z_]`, string/number/boolean values, strings max 200 chars. */
+  customData?: Record<string, unknown>;
 }
 
 export interface MetaServerEvent {
@@ -42,6 +45,7 @@ export interface MetaServerEvent {
     em?: string;
     ph?: string;
   };
+  custom_data?: Record<string, string | number | boolean>;
 }
 
 export type MetaRelayStatus =
@@ -74,7 +78,7 @@ const IPV4 = /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d
 const EMAIL = /^[^\s@<>()",;:\\]+@[^\s@<>()",;:\\]+\.[^\s@<>()",;:\\]+$/;
 const TEST_CODE = /^[A-Za-z0-9_-]{1,64}$/;
 
-function validIp(value: unknown): string {
+export function validIp(value: unknown): string {
   if (typeof value !== 'string') return '';
   const ip = value.trim();
   if (IPV4.test(ip)) return ip;
@@ -124,6 +128,17 @@ export async function metaServerEvent(input: MetaServerEventInput): Promise<Meta
       if (hash) user.ph = hash;
     }
 
+    const custom: Record<string, string | number | boolean> = {};
+    if (input.customData && typeof input.customData === 'object' && !Array.isArray(input.customData)) {
+      for (const [key, value] of Object.entries(input.customData).slice(0, 10)) {
+        if (!/^[a-z_]{1,40}$/.test(key)) continue;
+        if (typeof value === 'string') {
+          const text = value.replace(/[\s\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 200);
+          if (text) custom[key] = text;
+        } else if ((typeof value === 'number' && Number.isFinite(value)) || typeof value === 'boolean') custom[key] = value;
+      }
+    }
+
     return {
       event_name: input.name,
       event_time: time,
@@ -131,6 +146,7 @@ export async function metaServerEvent(input: MetaServerEventInput): Promise<Meta
       action_source: 'website',
       event_id: input.eventId,
       user_data: user,
+      ...(Object.keys(custom).length ? {custom_data: custom} : {}),
     };
   } catch {
     return null;

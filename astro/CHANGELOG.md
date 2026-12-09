@@ -2,6 +2,35 @@
 
 Formato basato su [Keep a Changelog](https://keepachangelog.com/it/). Versioni del solo pacchetto Astro, indipendenti da quelle del plugin WordPress (vedi `../CHANGELOG.md`).
 
+## [0.4.0] - 2026-11-30 — Modalità integrata: funziona appena installato, eventi server come WordPress
+
+### Aggiunto
+- **Modalità integrata (opzione `tracking`)**: l'integrazione crea da sola le rotte che prima il progetto doveva scrivere. Nessun backend da implementare: basta un adapter Astro (Node, Vercel, Netlify, Cloudflare); le pagine restano statiche.
+  - `/_alltracking/config.json` e `/_alltracking/policy.json`: file statici.
+  - `/_alltracking/consent`: valida e registra la ricevuta (log del server più webhook facoltativo).
+  - `/_alltracking/event`: inoltra gli eventi a n8n o a Meta.
+- **Gli stessi eventi server di WordPress**, con gli stessi nomi e etichette: `PageView`, `ButtonClick`, `FormStart`, `Lead` (invio form, email e telefono cifrati sul server), `deepInterest` (60% di scroll + 90 s), `deepPlus` (`deepInterest` + form iniziato).
+  - Ogni evento usa un solo id per Pixel e server, così Meta deduplica; il server scarta anche gli id già inviati.
+  - Senza consenso marketing e senza una ricevuta della policy corrente non parte nulla.
+- **Opzione `server`** (come "Endpoint server" del plugin WordPress, esempio n8n): `endpoint`, `pixelId`, `testEventCode`, `direct`, `authHeader`, `consentLogEndpoint`.
+  - Ogni valore ha una variabile d'ambiente `ALLTRACKING_*`, che vince sull'opzione.
+  - Token e valore dell'header di autenticazione solo come variabili d'ambiente: messi nell'opzione fermano la build.
+- **GTM**: `dataLayer` `fst_meta_event` con `fst_event_name`/`fst_event_id`, gli stessi nomi di WordPress. Il template `gtm/meta-pageview.html` passa al Pixel anche gli altri eventi (`fbq.allTrackingReady`).
+- `confirm()` in modalità integrata invia anche il Lead server con l'id confermato, salvo `tracking.serverMeta === true` nella risposta dell'applicazione. I form con `data-lead="confirm"` sono esclusi dal Lead automatico.
+- `eventEndpoint` per chi usa un backend proprio con lo stesso contratto.
+- `metaServerEvent()` accetta i sei nomi di WordPress e `customData` (`custom_data` piatto e ripulito).
+
+### Compatibilità
+- Senza l'opzione `tracking` nulla cambia: stessi endpoint, stesso beacon `pageViewEndpoint`, nessun evento automatico.
+- Modalità integrata senza adapter: la build si ferma con l'indicazione `npx astro add node`. `astro dev` funziona anche senza.
+
+### Test
+- `routes.test.mjs`: origine, schema, versione della policy, log del consenso, busta n8n, i sei eventi, hash solo per il Lead, assenza di consenso, deduplica, nuovo tentativo dopo errore, opzione `server` e precedenza dell'ambiente, IP.
+- `builtin.test.mjs`: validazione delle opzioni, rotte generate, adapter, `base`, nessun endpoint nelle pagine né nei file statici.
+- `events-browser.test.mjs`: eventi nel browser, id condivisi Pixel/server, esclusioni, consenso tardivo, GTM.
+- Fixture: errore chiaro senza adapter.
+- Verifica manuale su build reale con `@astrojs/node` (consenso e sei eventi ricevuti da un n8n di prova) e con `@astrojs/cloudflare` in workerd (rotte e variabili lette).
+
 ## [0.3.0] - 2026-11-30 — Eventi Meta server-side
 
 ### Aggiunto

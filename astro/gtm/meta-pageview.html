@@ -36,6 +36,9 @@
       var id = pageViewId();
       if (id) fbq('track', 'PageView', {}, {eventID: id});
       else fbq('track', 'PageView');
+      // Built-in mode: the allTracking runtime now sends ButtonClick, FormStart, Lead, deepInterest
+      // and deepPlus to this Pixel itself, with the same eventID as the server event.
+      fbq.allTrackingReady = true;
     };
     fbq.allTrackingSync();
   };
